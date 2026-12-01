@@ -118,7 +118,7 @@ function makeCurlPanel(r) {
   const v = new Viewer({ lang: 'text' });
   const load = () => pw.makeCurl(effectiveRequest(r)).then(t => v.setText(S.settings.curlSubstitute !== false ? substVars(t) : t, { format: false }));
   const cb = h('input', { type: 'checkbox', checked: S.settings.curlSubstitute !== false, onChange: e => { S.settings.curlSubstitute = e.target.checked; pw.patchSettings({ curlSubstitute: e.target.checked }); load(); } });
-  const box = h('div', { class: 'curlcol' }, h('div', { class: 'chead' }, h('b', {}, 'curl'), h('div', { style: { flex: 1 } }), h('button', { onClick: () => v.copyAll() }, ic('copy', 14), LM('Copy')), closeX(() => { S.curlOpen = false; renderView(false); })),
+  const box = h('div', { class: 'curlcol' }, h('div', { class: 'chead' }, h('b', {}, 'curl'), h('div', { style: { flex: 1 } }), h('button', { onClick: () => { v.copyAll(); clearTimeout(box._t); box._t = setTimeout(() => { if (S.curlOpen && curlEl === box) { S.curlOpen = false; renderView(false); } }, 750); } }, ic('copy', 14), LM('Copy')), closeX(() => { S.curlOpen = false; renderView(false); })),
     h('label', { class: 'row hint', style: { color: 'var(--tx)' } }, cb, LM('Substitute variables')), h('div', { class: 'rbody', style: { flex: 1, minHeight: 0, padding: 0 } }, v.el), h('div', { class: 'hint' }, LM('Select any part of the command to copy only it.')));
   load(); return box;
 }
