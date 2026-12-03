@@ -127,6 +127,19 @@ function quotedRange(text, pos) {
   }
   return null;
 }
+// auto-closing of " and { in the editors. Returns null (let the browser type the character) or
+// { jump: true } (step over the existing closing char) or { text, back } (insert text, move the caret back by `back`).
+function autoPair(value, s, e, key) {
+  if (s !== e || (key !== '"' && key !== '{' && key !== '}')) return null;
+  const prev = value[s - 1], next = value[s];
+  if (key === '}') return next === '}' ? { jump: true } : null;
+  if (key === '"') {
+    if (prev === '\\') return null;               // escaped quote: just one character
+    if (next === '"') return { jump: true };       // closing quote typed in front of the same one: step over it
+  }
+  if (!(next === undefined || /\s/.test(next) || ')]}",:;'.includes(next))) return null; // before ordinary text: one character, as before
+  return key === '"' ? { text: '""', back: 1 } : { text: '{}', back: 1 };
+}
 // text between the slashes around pos (URL line: triple click). null when there is nothing between them
 function slashRange(text, pos) {
   let st = pos > 0 ? text.lastIndexOf('/', pos - 1) + 1 : 0; let en = text.indexOf('/', pos); if (en < 0) en = text.length;
@@ -207,6 +220,10 @@ class CodeEditor {
   }
   _key(e) {
     const ta = this.ta;
+    if (!ta.readOnly && !e.defaultPrevented && !e.isComposing && !(e.ctrlKey && !e.altKey) && !e.metaKey) { // real characters only (AltGr = Ctrl+Alt is fine); the Russian "Х" is not turned into "{"
+      const ap = autoPair(ta.value, ta.selectionStart, ta.selectionEnd, e.key);
+      if (ap) { e.preventDefault(); const p = ta.selectionStart; if (ap.jump) ta.setSelectionRange(p + 1, p + 1); else { this.replaceSel(ap.text); ta.setSelectionRange(p + ap.text.length - ap.back, p + ap.text.length - ap.back); } return; }
+    }
     if ((e.ctrlKey || e.metaKey) && (e.key === '/' || e.code === 'Slash' || e.code === 'NumpadDivide') && !e.altKey) { e.preventDefault(); this.toggleComment(); return; }
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF') { e.preventDefault(); this.openFind(); return; }
     if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !ta.readOnly) { e.preventDefault(); this.replaceSel('  '); }
@@ -388,4 +405,4 @@ class Viewer {
   }
 }
 let _toastT; function toast(msg) { let t = document.getElementById('toast'); if (!t) { t = h('div', { id: 'toast' }); document.body.append(t); } t.textContent = msg; t.classList.add('on'); clearTimeout(_toastT); _toastT = setTimeout(() => t.classList.remove('on'), 1600); }
-if (typeof module !== 'undefined') module.exports = { beautify, tokenize, queryVariants, findAll, quotedRange, findLinks, slashRange };
+if (typeof module !== 'undefined') module.exports = { beautify, tokenize, queryVariants, findAll, quotedRange, findLinks, slashRange, autoPair };

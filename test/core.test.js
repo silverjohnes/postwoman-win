@@ -172,5 +172,21 @@ const srv = http.createServer((q, r) => { let b = ''; q.on('data', d => b += d);
     assert.ok(Date.now() - t0 < 3000, 'too slow'); assert.ok(r.valid); assert.strictEqual(JSON.stringify(JSON.parse(r.text)), big);
     assert.ok(beautify('{"a":1,\n// keep   me\n"b":2}').text.includes('\n// keep   me\n')); assert.strictEqual(beautify('{"a":1,,"b":[1').valid, false);
   });
+  await t('Auto-close of " and {: rules', async () => {
+    const { autoPair } = require('../src/renderer/editor.js');
+    assert.deepStrictEqual(autoPair('', 0, 0, '"'), { text: '""', back: 1 });
+    assert.deepStrictEqual(autoPair('', 0, 0, '{'), { text: '{}', back: 1 });
+    assert.deepStrictEqual(autoPair('a ', 2, 2, '"'), { text: '""', back: 1 });
+    assert.deepStrictEqual(autoPair('{}', 1, 1, '{'), { text: '{}', back: 1 });      // {{ -> {{}}
+    assert.deepStrictEqual(autoPair('"x"', 2, 2, '"'), { jump: true });
+    assert.deepStrictEqual(autoPair('{}', 1, 1, '}'), { jump: true });
+    assert.strictEqual(autoPair('abc', 0, 0, '"'), null);                           // before ordinary text
+    assert.strictEqual(autoPair('abc', 0, 0, '{'), null);
+    assert.strictEqual(autoPair('a\\', 2, 2, '"'), null);                           // escaped quote
+    assert.strictEqual(autoPair('abc', 0, 3, '{'), null);                           // selection: handled by wrap
+    assert.strictEqual(autoPair('', 0, 0, '\u0425'), null);                         // Russian "Kh" is never turned into {
+    assert.deepStrictEqual(autoPair('a,', 1, 1, '"'), { text: '""', back: 1 });
+    assert.deepStrictEqual(autoPair('x\n', 1, 1, '{'), { text: '{}', back: 1 });
+  });
   srv.close(); console.log(`\n${passed} passed`);
 })();
