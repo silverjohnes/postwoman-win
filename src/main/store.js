@@ -35,18 +35,24 @@ class Store {
     }
     return fallback;
   }
-  writeJSON(rel, obj) {
-    const text = JSON.stringify(obj, null, 2);
+  writeJSON(rel, obj) { this.writeText(rel, JSON.stringify(obj, null, 2)); }
+  // writes (or, with append=true, appends to) a text file in every storage root
+  writeText(rel, text, append = false) {
     for (const r of this.roots()) {
       try {
         const full = safeJoin(r, rel);
         // nosemgrep -- reviewed: storage paths are chosen by the person in Settings (a desktop app that reads and writes the folder they pick)
         fs.mkdirSync(path.dirname(full), { recursive: true });
-        const tmp = full + '.tmp';
-        // nosemgrep -- reviewed: storage paths are chosen by the person in Settings (a desktop app that reads and writes the folder they pick)
-        fs.writeFileSync(tmp, text, 'utf8');
-        // nosemgrep -- reviewed: storage paths are chosen by the person in Settings (a desktop app that reads and writes the folder they pick)
-        fs.renameSync(tmp, full);
+        if (append) {
+          // nosemgrep -- reviewed: storage paths are chosen by the person in Settings (a desktop app that reads and writes the folder they pick)
+          fs.appendFileSync(full, text, 'utf8');
+        } else {
+          const tmp = full + '.tmp';
+          // nosemgrep -- reviewed: storage paths are chosen by the person in Settings (a desktop app that reads and writes the folder they pick)
+          fs.writeFileSync(tmp, text, 'utf8');
+          // nosemgrep -- reviewed: storage paths are chosen by the person in Settings (a desktop app that reads and writes the folder they pick)
+          fs.renameSync(tmp, full);
+        }
         if (this.failed.delete(r)) { logger.info('store', `path available again: ${r}`); this.onPathStatus([...this.failed]); }
       } catch (e) {
         logger.error('store', `write failed ${rel} -> ${r}: ${e.message}`);
@@ -76,6 +82,17 @@ class Store {
   loadHistory(id) { return this.readJSON(`history/${id}.json`, []); }
   saveHistory(id, h) { this.writeJSON(`history/${id}.json`, h); }
   clearHistory(id) { this.deleteFile(`history/${id}.json`); }
+  // Data file (CSV/JSON) a Runner run was started with: history/_data/<time>_<id>.json, one per run, shared by all its executions
+  saveRunData(id, obj) { this.writeJSON(`history/_data/${id}.json`, obj); }
+  loadRunData(id) { return /^[\w-]+$/.test(String(id)) ? this.readJSON(`history/_data/${id}.json`, null) : null; }
+  pruneRunData(maxAgeMs) { // the file name starts with the run time in ms
+    const cut = Date.now() - maxAgeMs; let n = 0;
+    for (const r of this.roots()) {
+      let names = []; try { names = fs.readdirSync(safeJoin(r, 'history/_data')); } catch { continue; }
+      for (const f of names) { const t = Number(f.split('_')[0]); if (t && t < cut) { this.deleteFile(`history/_data/${f}`); n++; } }
+    }
+    return n;
+  }
   pruneHistory(ids, maxAgeMs) {
     const cut = Date.now() - maxAgeMs; let removed = 0;
     for (const id of ids) {

@@ -160,7 +160,7 @@ function runnerRow(rec, i) {
 async function startRunner() {
   const t = targetOfRunner(); if (!t) return toast(T('err.noRun')); await pw.syncCollection(clone(S.col));
   RS.records = []; RS.selIdx = null; RS.failedRows = []; RS.done = 0; RS.state = 'running'; renderView();
-  const res = await pw.runStart({ nodeId: t.id, rows: RS.rows, iterations: RS.iterations, intervalMs: S.settings.runnerIntervalMs || 0, source: 'runner' });
+  const res = await pw.runStart({ nodeId: t.id, rows: RS.rows, fileName: RS.fileName, iterations: RS.iterations, intervalMs: S.settings.runnerIntervalMs || 0, source: 'runner' });
   if (res && res.__error) { RS.state = 'idle'; toast(errText(res.__error)); renderView(); }
 }
 function previewDlg() {
@@ -215,6 +215,16 @@ async function secCall(fn) { let r = await fn(); if (r && r.__error === 'noBuilt
 const secEncrypt = v => secCall(() => pw.secretEncrypt(v));
 const secReveal = v => secCall(() => pw.secretReveal(v));
 
+function dataFileDlg(e) { // the data file (CSV/JSON) a Runner run was started with; the row of this execution is highlighted
+  const body = h('div', { class: 'col', style: { flex: 1, minHeight: 0, overflow: 'auto' } }, h('div', { class: 'muted' }, '…'));
+  modal([h('div', { class: 'trow' }, h('h3', { style: { flex: 1, margin: 0 } }, LM('Data file') + ' — ' + (e.dataFile.name || '')), closeX(() => closeModal())), body], { wide: true });
+  pw.historyDataFile(e.dataFile.id).then(d => { body.textContent = '';
+    if (!d || !Array.isArray(d.rows)) { body.append(h('div', { class: 'empty' }, LM('The data file of this run is no longer stored.'))); return; }
+    const cols = [...new Set(d.rows.flatMap(r => Object.keys(r || {})))]; const cur = (e.iteration || 1) - 1; const start = Math.max(0, Math.min(cur - 200, d.rows.length - 2000)); const part = d.rows.slice(start, start + 2000); let hit = null;
+    const tb = h('table', { class: 'hot' }, h('tr', {}, h('th', {}, '#'), cols.map(c => h('th', {}, c))));
+    part.forEach((r, i) => { const n = start + i; const tr = h('tr', { class: n === cur ? 'sel' : '' }, h('td', { class: 'muted' }, n + 1), cols.map(c => h('td', { class: 'mono' }, r[c]))); if (n === cur) { hit = tr; tr.style.background = 'var(--sel)'; } tb.append(tr); });
+    body.append(h('div', { class: 'hint', style: { padding: '2px 0 6px' } }, LM('%ld row(s)', d.rows.length) + (d.rows.length > part.length ? ' · ' + LM('shown from %ld', start + 1) : '')), tb); if (hit) hit.scrollIntoView({ block: 'center' }); });
+}
 const HS = { sel: new Set(), anchor: null, entries: [], total: 0 };
 function historyPane(r) {
   const root = h('div', { class: 'col', style: { flex: 1, minHeight: 0, border: '1px solid var(--bd)', borderRadius: '8px', overflow: 'hidden' } });
@@ -224,7 +234,7 @@ function historyPane(r) {
   const askDelete = async ids => { if (!ids.size) return; if (!await confirmDlg(ids.size === 1 ? LM('Delete the selected execution?') : LM('Delete %ld selected executions?', ids.size))) return;
     await pw.historyDelete({ id: r.id, ids: [...ids] }); HS.entries = HS.entries.filter(x => !ids.has(x.id)); HS.total = Math.max(0, HS.total - ids.size); HS.sel = new Set(HS.entries[0] ? [HS.entries[0].id] : []); HS.anchor = HS.entries[0]?.id || null; draw(); };
   const detail = () => { detBox.textContent = ''; if (HS.sel.size > 1) detBox.append(h('div', { class: 'empty', style: { flexDirection: 'column', gap: '10px' } }, h('div', { class: 'title muted' }, LM('%ld executions selected', HS.sel.size)), h('button', { class: 'dst', onClick: () => askDelete(HS.sel) }, ic('trash', 14), LM('Delete…'))));
-    else if (HS.sel.size === 1) { detBox.append(det); det.set(HS.entries.find(x => HS.sel.has(x.id)) || null); } else detBox.append(h('div', { class: 'empty' }, LM('Select an execution'))); };
+    else if (HS.sel.size === 1) { const en = HS.entries.find(x => HS.sel.has(x.id)) || null; if (en && en.dataFile) detBox.append(h('div', { class: 'hhead' }, h('span', { class: 'hint', style: { flex: 1 } }, LM('Run data file') + ': ' + (en.dataFile.name || '') + ' · #' + (en.iteration || 1)), mkBtn(LM('View file…'), '', () => dataFileDlg(en)))); detBox.append(det); det.set(en); } else detBox.append(h('div', { class: 'empty' }, LM('Select an execution'))); };
   const draw = () => { head.textContent = ''; list.textContent = '';
     head.append(h('b', {}, HS.total === 0 ? LM('History') : LM('%ld execution(s)', HS.total) + (HS.total > HS.entries.length ? LM(', latest %ld shown', HS.entries.length) : '')), h('span', { class: 'hint' }, LM('kept for %@ · Settings → History', keepText)), h('div', { style: { flex: 1 } }),
       HS.sel.size ? mkBtn(LM('Delete…'), '', () => askDelete(HS.sel)) : null, h('button', { disabled: HS.total === 0, onClick: async () => { if (!await confirmDlg(LM('Clear the history of "%@"?', r.name))) return; await pw.historyClear(r.id); HS.entries = []; HS.total = 0; HS.sel = new Set(); draw(); } }, LM('Clear…')));

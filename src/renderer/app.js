@@ -10,7 +10,9 @@ const isFolder = n => Array.isArray(n.item);
 const uuid = () => crypto.randomUUID();
 const debounce = (f, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
 // ---------- texts taken over from the macOS version (keys are the English texts of its Localizable.strings) ----------
-const LM = (s, ...a) => { const code = T.lang === 'zh' ? 'zh-Hans' : T.lang; const m = (window.LANG_MAC || {})[code]; let out = (m && m[s] != null) ? m[s] : (s === 'Globals' ? 'Variables' : s); let i = 0; return out.replace(/%(?:(\d+)\$)?(?:@|ld)/g, (x, p) => String(a[p ? p - 1 : i++] ?? '')); };
+// strings that exist only in the Windows version (the macOS Localizable.strings has no key for them); other languages fall back to English
+const LANG_WIN = { ru: { 'Data file': 'Файл данных', 'Run data file': 'Файл данных запуска', 'View file…': 'Посмотреть файл…', 'The data file of this run is no longer stored.': 'Файл данных этого запуска больше не хранится.', '%ld row(s)': 'Строк: %ld', 'shown from %ld': 'показано с %ld' } };
+const LM = (s, ...a) => { const code = T.lang === 'zh' ? 'zh-Hans' : T.lang; const m = (window.LANG_MAC || {})[code]; const w = (LANG_WIN[T.lang] || {})[s]; let out = (m && m[s] != null) ? m[s] : (w != null ? w : (s === 'Globals' ? 'Variables' : s)); let i = 0; return out.replace(/%(?:(\d+)\$)?(?:@|ld)/g, (x, p) => String(a[p ? p - 1 : i++] ?? '')); };
 const tabStrip = (items, cur, onSel) => h('div', { class: 'tabstrip' }, items.map(([k, l]) => h('button', { class: 'tab' + (cur === k ? ' on' : ''), onClick: () => onSel(k) }, l)));
 const iconBtn = (name, title, fn, cls = '', size = 16) => h('button', { class: 'ib ' + cls, title, onClick: fn }, ic(name, size));
 function popMenu(anchor, entries) { closeCtx(); const r = anchor.getBoundingClientRect(); const m = h('div', { class: 'ctx', id: 'ctx' }, entries.map(([label, fn]) => h('div', { onClick: () => { closeCtx(); fn(); } }, h('span', {}, label)))); m.style.left = Math.min(r.left, innerWidth - 230) + 'px'; document.body.append(m); const hh = m.offsetHeight; m.style.top = (r.top - hh - 4 > 0 ? r.top - hh - 4 : r.bottom + 4) + 'px'; armCtx(); }

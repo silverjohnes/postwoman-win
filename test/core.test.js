@@ -188,5 +188,14 @@ const srv = http.createServer((q, r) => { let b = ''; q.on('data', d => b += d);
     assert.deepStrictEqual(autoPair('a,', 1, 1, '"'), { text: '""', back: 1 });
     assert.deepStrictEqual(autoPair('x\n', 1, 1, '{'), { text: '{}', back: 1 });
   });
+  await t('Run data file: saved once per run, read back, old files pruned', async () => {
+    const fs = require('fs'), os = require('os'), path = require('path'); const { Store } = require('../src/main/store.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pwdata-')); const st = new Store(() => ({ storagePath: dir })); const day = 86400e3;
+    const old = `${Date.now() - 400 * day}_aaa`, fresh = `${Date.now()}_bbb`;
+    st.saveRunData(old, { name: 'a.csv', rows: [{ x: '1' }] }); st.saveRunData(fresh, { name: 'b.csv', rows: [{ x: '1' }, { x: '2' }] });
+    assert.strictEqual(st.loadRunData(fresh).rows.length, 2); assert.strictEqual(st.loadRunData('../collection'), null);
+    assert.strictEqual(st.pruneRunData(180 * day), 1); assert.strictEqual(st.loadRunData(old), null); assert.strictEqual(st.loadRunData(fresh).name, 'b.csv');
+    fs.rmSync(dir, { recursive: true });
+  });
   srv.close(); console.log(`\n${passed} passed`);
 })();

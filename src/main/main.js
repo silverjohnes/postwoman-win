@@ -13,7 +13,7 @@ const R = require('./runner');
 const U = require('./util');
 const I18N = require('../i18n');
 
-const VERSION = '0.8.5', BUILD = '080524';
+const VERSION = '0.8.5', BUILD = '080526';
 const DEFAULTS = { storagePath: '', backupEnabled: false, backupPath: '', timeoutSec: 10, historyAmount: 6, historyUnit: 'months', language: 'auto', autosave: true,
   secretMode: 'account', authSkip: false, invertScroll: false, theme: 'dark', logLevel: 'debug', runnerIntervalMs: 0, showHeadersRes: true, showHeadersReq: true, windowBounds: null };
 let settings = { ...DEFAULTS }, win = null, hotkeyWin = null, store, secrets, ctl = null, closing = false;
@@ -68,6 +68,7 @@ function loadAll() {
 function pruneNow(ids) {
   if (!ids) { ids = []; PM.walk(collection.item, n => { if (!PM.isFolder(n)) ids.push(n.id); }); }
   const ms = settings.historyUnit === 'days' ? 86400e3 : 30 * 86400e3;
+  store.pruneRunData(Math.max(1, settings.historyAmount) * ms);
   return store.pruneHistory(ids, Math.max(1, settings.historyAmount) * ms);
 }
 const persistCollection = () => store.saveCollection(collection);
@@ -137,6 +138,7 @@ function registerIpc() {
   h('history:get', id => store.loadHistory(id));
   h('history:delete', ({ id, ids }) => { const s = new Set(ids); store.saveHistory(id, store.loadHistory(id).filter(e => !s.has(e.id))); return true; });
   h('history:clear', id => { store.clearHistory(id); return true; });
+  h('history:datafile', id => store.loadRunData(id));
   // secrets
   const secErr = e => ({ __error: e && e.code === 'NOBUILTIN' ? 'noBuiltin' : 'decrypt', detail: e && e.message });
   h('secret:encrypt', async v => { if (!await requireSession('encrypt')) return { __error: 'auth' }; try { return secrets.encrypt(v); } catch (e) { logger.warn('secrets', 'encrypt failed: ' + e.code); return secErr(e); } });
@@ -162,17 +164,19 @@ function registerIpc() {
   h('log:clear', () => { logger.entries.length = 0; return true; });
   h('log:level', l => { settings.logLevel = l; saveSettings(); logger.setLevel(l); logger.info('log', `level -> ${l}`); return true; });
   // run
-  h('run:start', async ({ nodeId, rows, iterations, intervalMs, source }) => {
+  h('run:start', async ({ nodeId, rows, fileName, iterations, intervalMs, source }) => {
     if (ctl && !ctl.stopped && ctl.running) return { __error: 'busy' };
     if (globals.some(g => g.secret) && !await requireSession('run')) return { __error: 'auth' };
     ctl = new R.RunController(); ctl.running = true; const myCtl = ctl;
+    // the data file (rows) is kept once per run so that History can show it later; executions only point to it
+    let dataFile = null; if (rows && rows.length) { const id = `${Date.now()}_${U.uid()}`; dataFile = { id, name: String(fileName || ''), rows: rows.length }; store.saveRunData(id, { name: dataFile.name, time: Date.now(), rows }); }
     let plain; try { plain = plainGlobals(); } catch (e) { logger.warn('secrets', 'run: cannot decrypt secrets'); return { __error: 'decrypt' }; }
     settings.runnerIntervalMs = intervalMs ?? settings.runnerIntervalMs; saveSettings();
     logger.info('run', `start source=${source} node=${nodeId || '(all)'} rows=${rows ? rows.length : 0} iterations=${iterations} interval=${intervalMs}ms timeout=${settings.timeoutSec}s`);
     R.runNode({ col: collection, nodeId, globals: plain, rows, iterations, intervalMs, timeoutMs: settings.timeoutSec * 1000, version: VERSION, ctl: myCtl,
       log: (l, s, m, d) => logger.log(l, s, m, d),
       onRecord: rec => {
-        const entry = { id: U.uid(), ...rec, visualizer: undefined, source }; // Visualize is never stored in history
+        const entry = { id: U.uid(), ...rec, visualizer: undefined, source, dataFile }; // Visualize is never stored in history
         if (entry.response && entry.response.body.length > 4e6) { entry.response = { ...entry.response, body: entry.response.body.slice(0, 4e6), truncated: true }; }
         { const hst = store.loadHistory(rec.requestId); hst.unshift(entry); store.saveHistory(rec.requestId, hst); }
         send('run:record', { ...rec, id: entry.id, source });
