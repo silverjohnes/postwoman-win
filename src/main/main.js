@@ -13,7 +13,7 @@ const R = require('./runner');
 const U = require('./util');
 const I18N = require('../i18n');
 
-const VERSION = '0.8.5', BUILD = '080526';
+const VERSION = '0.8.5', BUILD = '080527';
 const DEFAULTS = { storagePath: '', backupEnabled: false, backupPath: '', timeoutSec: 10, historyAmount: 6, historyUnit: 'months', language: 'auto', autosave: true,
   secretMode: 'account', authSkip: false, invertScroll: false, theme: 'dark', logLevel: 'debug', runnerIntervalMs: 0, showHeadersRes: true, showHeadersReq: true, windowBounds: null };
 let settings = { ...DEFAULTS }, win = null, hotkeyWin = null, store, secrets, ctl = null, closing = false;
@@ -138,6 +138,9 @@ function registerIpc() {
   h('history:get', id => store.loadHistory(id));
   h('history:delete', ({ id, ids }) => { const s = new Set(ids); store.saveHistory(id, store.loadHistory(id).filter(e => !s.has(e.id))); return true; });
   h('history:clear', id => { store.clearHistory(id); return true; });
+  // Runner history: light executions (no bodies) of the given requests that were started from the Runner; the full one is read by history:entry
+  h('history:runner', ids => { const out = []; for (const rid of Array.isArray(ids) ? ids : []) for (const e of store.loadHistory(rid)) if (e.source === 'runner') out.push({ id: e.id, requestId: rid, runId: e.runId || '', time: e.time, name: e.name, url: e.url, iteration: e.iteration, error: e.error, dataFile: e.dataFile, response: e.response ? { code: e.response.code, time: e.response.time } : undefined }); return out; });
+  h('history:entry', ({ requestId, id }) => store.loadHistory(requestId).find(e => e.id === id) || null);
   h('history:datafile', id => store.loadRunData(id));
   // secrets
   const secErr = e => ({ __error: e && e.code === 'NOBUILTIN' ? 'noBuiltin' : 'decrypt', detail: e && e.message });
@@ -169,14 +172,14 @@ function registerIpc() {
     if (globals.some(g => g.secret) && !await requireSession('run')) return { __error: 'auth' };
     ctl = new R.RunController(); ctl.running = true; const myCtl = ctl;
     // the data file (rows) is kept once per run so that History can show it later; executions only point to it
-    let dataFile = null; if (rows && rows.length) { const id = `${Date.now()}_${U.uid()}`; dataFile = { id, name: String(fileName || ''), rows: rows.length }; store.saveRunData(id, { name: dataFile.name, time: Date.now(), rows }); }
+    const runId = U.uid(); let dataFile = null; if (rows && rows.length) { const id = `${Date.now()}_${U.uid()}`; dataFile = { id, name: String(fileName || ''), rows: rows.length }; store.saveRunData(id, { name: dataFile.name, time: Date.now(), rows }); }
     let plain; try { plain = plainGlobals(); } catch (e) { logger.warn('secrets', 'run: cannot decrypt secrets'); return { __error: 'decrypt' }; }
     settings.runnerIntervalMs = intervalMs ?? settings.runnerIntervalMs; saveSettings();
     logger.info('run', `start source=${source} node=${nodeId || '(all)'} rows=${rows ? rows.length : 0} iterations=${iterations} interval=${intervalMs}ms timeout=${settings.timeoutSec}s`);
     R.runNode({ col: collection, nodeId, globals: plain, rows, iterations, intervalMs, timeoutMs: settings.timeoutSec * 1000, version: VERSION, ctl: myCtl,
       log: (l, s, m, d) => logger.log(l, s, m, d),
       onRecord: rec => {
-        const entry = { id: U.uid(), ...rec, visualizer: undefined, source, dataFile }; // Visualize is never stored in history
+        const entry = { id: U.uid(), ...rec, visualizer: undefined, source, dataFile, runId }; // Visualize is never stored in history
         if (entry.response && entry.response.body.length > 4e6) { entry.response = { ...entry.response, body: entry.response.body.slice(0, 4e6), truncated: true }; }
         { const hst = store.loadHistory(rec.requestId); hst.unshift(entry); store.saveHistory(rec.requestId, hst); }
         send('run:record', { ...rec, id: entry.id, source });

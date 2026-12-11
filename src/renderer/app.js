@@ -11,7 +11,7 @@ const uuid = () => crypto.randomUUID();
 const debounce = (f, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
 // ---------- texts taken over from the macOS version (keys are the English texts of its Localizable.strings) ----------
 // strings that exist only in the Windows version (the macOS Localizable.strings has no key for them); other languages fall back to English
-const LANG_WIN = { ru: { 'Data file': 'Файл данных', 'Run data file': 'Файл данных запуска', 'View file…': 'Посмотреть файл…', 'The data file of this run is no longer stored.': 'Файл данных этого запуска больше не хранится.', '%ld row(s)': 'Строк: %ld', 'shown from %ld': 'показано с %ld' } };
+const LANG_WIN = { ru: { 'Results': 'Результаты', 'Run history': 'История запусков', 'No runs recorded yet.\nRuns started from the Runner will appear here.': 'Прогонов пока нет.\nЗдесь появятся запуски из Раннера.', '%ld run(s)': 'Прогонов: %ld', '%ld req.': 'запросов: %ld', '%ld err.': 'ошибок: %ld', '%ld iter.': 'итераций: %ld', 'Data file': 'Файл данных', 'Run data file': 'Файл данных запуска', 'View file…': 'Посмотреть файл…', 'The data file of this run is no longer stored.': 'Файл данных этого запуска больше не хранится.', '%ld row(s)': 'Строк: %ld', 'shown from %ld': 'показано с %ld' } };
 const LM = (s, ...a) => { const code = T.lang === 'zh' ? 'zh-Hans' : T.lang; const m = (window.LANG_MAC || {})[code]; const w = (LANG_WIN[T.lang] || {})[s]; let out = (m && m[s] != null) ? m[s] : (w != null ? w : (s === 'Globals' ? 'Variables' : s)); let i = 0; return out.replace(/%(?:(\d+)\$)?(?:@|ld)/g, (x, p) => String(a[p ? p - 1 : i++] ?? '')); };
 const tabStrip = (items, cur, onSel) => h('div', { class: 'tabstrip' }, items.map(([k, l]) => h('button', { class: 'tab' + (cur === k ? ' on' : ''), onClick: () => onSel(k) }, l)));
 const iconBtn = (name, title, fn, cls = '', size = 16) => h('button', { class: 'ib ' + cls, title, onClick: fn }, ic(name, size));
@@ -266,6 +266,12 @@ function hlInput({ value = '', placeholder = '', onInput, id, type = 'text' } = 
   // nosemgrep -- reviewed: HTML is built by paint()/esc() (all text escaped) or from static icon markup; HTML is built by paint()/esc() (all text escaped), static icon markup, or runs inside the sandboxed visualizer iframe (opaque origin, by design)
   const paintIt = () => { pre.innerHTML = paint(inp.value, varTokens(inp.value), []) || ''; pre.scrollLeft = inp.scrollLeft; };
   inp.addEventListener('input', () => { paintIt(); onInput && onInput(inp.value); }); ['scroll', 'keyup', 'click', 'focus', 'mouseup'].forEach(ev => inp.addEventListener(ev, () => { pre.scrollLeft = inp.scrollLeft; }));
+  if (id === 'urlin') // URL line: double click = word (native), triple click = the part between two slashes, quadruple click = the whole address
+    inp.addEventListener('mousedown', e => {
+      if (e.button !== 0) return;
+      if (e.detail === 3) { const r = slashRange(inp.value, inp.selectionStart); if (r) { e.preventDefault(); inp.focus(); inp.setSelectionRange(r[0], r[1]); } }
+      else if (e.detail >= 4) { e.preventDefault(); inp.focus(); inp.select(); }
+    });
   const wrap = h('div', { class: 'hlin' }, pre, inp); wrap.input = inp; wrap.repaint = paintIt; paintIt(); return wrap;
 }
 // Wrap the selection in { } / {{ }} when "{" (or the key where "{" lives on EN layout, e.g. "Х" on RU) is pressed
@@ -389,7 +395,8 @@ function renderRequestPane() {
   url.input.addEventListener('mousedown', e => {
     if (e.button !== 0 || e.detail < 3) return; const inp = url.input, v = inp.value; e.preventDefault();
     if (e.detail >= 4) { inp.setSelectionRange(0, v.length); return; }
-    const r = slashRange(v, inp.selectionStart); if (r) inp.setSelectionRange(r[0], r[1]); else inp.setSelectionRange(0, v.length); // empty piece (between //): select everything
+    const pos = Math.min(inp.selectionStart, v.length); const l = v.lastIndexOf('/', pos - 1) + 1; let rgt = v.indexOf('/', pos); if (rgt < 0) rgt = v.length;
+    if (rgt > l) inp.setSelectionRange(l, rgt); else inp.setSelectionRange(0, v.length); // empty piece (between //): select everything
   });
   url.input.addEventListener('focus', () => { if (S.settings && S.resultOpen && !S.running) { S.resultOpen = false; renderView(false); } }); // auto-hide result when editing the URL
   const send = h('button', { class: 'pri', onClick: () => sendRequest(r) }, LM('Run'));

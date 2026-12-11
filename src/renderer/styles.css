@@ -247,3 +247,8 @@ table.kv td.kvk{position:relative}
 .kvres::after{content:"";position:absolute;left:3px;top:3px;bottom:3px;width:1px;background:var(--bd)}
 .kvres:hover::after,table.kvdrag .kvres::after{background:var(--ac2)}
 table.kvdrag{user-select:none}
+
+
+/* runner history */
+.seg{display:inline-flex;border:1px solid var(--bd);border-radius:7px;overflow:hidden}.seg button{border:0;border-radius:0;background:transparent;padding:4px 14px}.seg button.on{background:var(--ac);color:#fff}
+.runrow .ts{font:11.5px var(--mono);color:var(--tx2);white-space:nowrap}.runrow.sel .ts{color:rgba(255,255,255,.9)}.runrow .u{flex:1;min-width:0}.runrow .rflag{width:16px;display:inline-flex;justify-content:center}.runrow .bad-t{color:#e5534b}.runrow.sel .bad-t{color:#fff;font-weight:600}

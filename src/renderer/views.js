@@ -134,8 +134,46 @@ function stepper(label, value, { min, max, step = 1, disabled = false }, onChang
 }
 function runSelected() { if (!S.activeId || RS.state === 'running' || RS.state === 'paused') return; S.tab = 'runner'; renderTabs(); startRunner(); }
 function togglePause() { if (RS.state === 'paused') pw.runResume(); else if (RS.state === 'running') pw.runPause(); }
+// ---------- Runner history: runs are rebuilt from the executions the Runner stored in the history of each request (grouped by run id) ----------
+const RH = { on: false, runs: [], sel: null, execs: [], idx: -1, tok: 0 };
+const runFailed = e => !!e.error || (e.response && e.response.code >= 400);
+function runnerHistoryView() {
+  const root = h('div', { class: 'col', style: { flex: 1, minHeight: 0, gap: '8px' } });
+  const keepN = S.settings.historyAmount || 6, keepText = (S.settings.historyUnit === 'days' ? LM('%ld day(s)', keepN) : LM('%ld month(s)', keepN));
+  const head = h('div', { class: 'hhead', style: { border: '1px solid var(--bd)', borderRadius: '8px' } });
+  const runList = h('div', { class: 'list', tabIndex: 0, style: { flex: '0 0 36%', outline: 'none' } }); const exList = h('div', { class: 'list', style: { flex: 1 } }); const det = makeResult(); const bar = h('div', { class: 'hhead' }); const detBox = h('div', { class: 'col', style: { flex: 1, minHeight: 0 } }, bar, det);
+  const lower = h('div', { class: 'row', style: { flex: 1, minHeight: 0, alignItems: 'stretch', gap: '10px' } }, h('div', { class: 'col', style: { width: '42%', minWidth: '320px' } }, exList), h('div', { class: 'col', style: { flex: 1, border: '1px solid var(--bd)', borderRadius: '8px', minWidth: 0 } }, detBox));
+  const empty = h('div', { class: 'empty' }, LM('No runs recorded yet.\nRuns started from the Runner will appear here.'));
+  function drawRuns() {
+    head.textContent = ''; head.append(h('b', {}, LM('%ld run(s)', RH.runs.length)), h('span', { class: 'hint' }, LM('kept for %@ · Settings → History', keepText)));
+    runList.textContent = ''; const has = RH.runs.length > 0; runList.style.display = lower.style.display = has ? '' : 'none'; empty.style.display = has ? 'none' : '';
+    for (const r of RH.runs) { const sel = r.id === RH.sel;
+      const row = h('div', { class: 'li runrow' + (sel ? ' sel' : ''), onClick: () => { RH.sel = r.id; drawRuns(); openRun(); runList.focus(); } },
+        h('span', { class: 'ts' }, new Date(r.time).toLocaleString()), h('span', { class: 'u', title: r.file }, r.file ? LM('Data file') + ': ' + r.file : ''),
+        h('span', { class: 'muted' }, LM('%ld req.', r.requests)), h('span', { class: r.errors ? 'bad-t' : 'muted' }, LM('%ld err.', r.errors)), h('span', { class: 'muted' }, LM('%ld iter.', r.iterations)), h('span', { class: 'rflag' }, r.errors ? ic('warn', 13) : null));
+      runList.append(row); if (sel) row.scrollIntoView({ block: 'nearest' }); }
+  }
+  function drawExecs() { exList.textContent = '';
+    RH.execs.forEach((e, i) => exList.append(h('div', { class: 'li' + (RH.idx === i ? ' sel' : ''), onClick: () => { RH.idx = i; drawExecs(); showExec(); } },
+      h('span', { class: 'muted' }, `#${e.iteration}`), statusChip(e.response?.code, '', { sel: RH.idx === i }), h('span', { class: 'u', title: e.url }, `${e.name} — ${e.url || ''}`), h('span', { class: 'muted' }, e.response ? e.response.time + ' ms' : ''))));
+    const s = exList.querySelector('.sel'); if (s) s.scrollIntoView({ block: 'nearest' }); }
+  async function showExec() { const e = RH.execs[RH.idx]; const tok = ++RH.tok; bar.textContent = ''; if (!e) { det.set(null); return; }
+    if (e.dataFile) bar.append(h('span', { class: 'hint', style: { flex: 1 } }, LM('Run data file') + ': ' + (e.dataFile.name || '') + ' · #' + (e.iteration || 1)), mkBtn(LM('View file…'), '', () => dataFileDlg(e)));
+    bar.style.display = e.dataFile ? '' : 'none'; const full = await pw.historyEntry({ requestId: e.requestId, id: e.id }); if (tok === RH.tok && full) det.set(full); }
+  function openRun() { const run = RH.runs.find(r => r.id === RH.sel); RH.execs = run ? run.execs : []; const bad = RH.execs.findIndex(runFailed); RH.idx = RH.execs.length ? (bad >= 0 ? bad : 0) : -1; drawExecs(); showExec(); }
+  runList.addEventListener('keydown', e => { if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return; e.preventDefault(); if (!RH.runs.length) return;
+    const i = Math.max(0, RH.runs.findIndex(r => r.id === RH.sel)); const n = Math.min(RH.runs.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1))); if (RH.runs[n].id !== RH.sel) { RH.sel = RH.runs[n].id; drawRuns(); openRun(); } runList.focus(); });
+  root.append(head, runList, lower, empty); drawRuns();
+  pw.historyRunner(allRequests({ item: S.col.item }).map(r => r.id)).then(es => { const g = new Map();
+    for (const e of Array.isArray(es) ? es : []) { const k = e.runId || 'old'; if (!g.has(k)) g.set(k, { id: k, time: e.time, file: e.dataFile ? e.dataFile.name : '', execs: [], errors: 0, iterations: 0, ids: new Set() }); const r = g.get(k); r.execs.push(e); r.time = Math.min(r.time, e.time); r.iterations = Math.max(r.iterations, e.iteration || 0); if (runFailed(e)) r.errors++; }
+    RH.runs = [...g.values()].map(r => { r.requests = r.execs.length; r.execs.sort((a, b) => a.time - b.time); return r; }).sort((a, b) => b.time - a.time);
+    if (!RH.runs.some(r => r.id === RH.sel)) RH.sel = RH.runs[0] ? RH.runs[0].id : null; drawRuns(); openRun(); setTimeout(() => runList.focus(), 0); });
+  return root;
+}
 function runnerView() {
   const t = targetOfRunner(); const root = h('div', { class: 'pane', style: { padding: '14px', gap: '8px' } });
+  root.append(h('div', { class: 'row', style: { gap: '0' } }, h('div', { class: 'seg' }, [[false, LM('Results')], [true, LM('Run history')]].map(([on, l]) => h('button', { class: RH.on === on ? 'on' : '', onClick: () => { if (RH.on !== on) { RH.on = on; renderView(); } } }, l)))));
+  if (RH.on) { root.append(runnerHistoryView()); return root; }
   const running = RS.state === 'running' || RS.state === 'paused'; const hasData = !!RS.rows; const interval = S.settings.runnerIntervalMs || 0;
   root.append(h('div', { class: 'runtop', style: { justifyContent: 'space-between', flexWrap: 'nowrap' } }, h('b', {}, t ? LM('Target: %@', t.name) + (isFolder(t) ? LM(' (folder)') : '') : LM('Select a collection, folder or request in the sidebar')), h('span', { id: 'runstate', class: 'muted' }, `${T('runner.state.' + RS.state)} — ${RS.done}/${RS.total}`)));
   const ctl = [];
@@ -234,10 +272,10 @@ function historyPane(r) {
   const askDelete = async ids => { if (!ids.size) return; if (!await confirmDlg(ids.size === 1 ? LM('Delete the selected execution?') : LM('Delete %ld selected executions?', ids.size))) return;
     await pw.historyDelete({ id: r.id, ids: [...ids] }); HS.entries = HS.entries.filter(x => !ids.has(x.id)); HS.total = Math.max(0, HS.total - ids.size); HS.sel = new Set(HS.entries[0] ? [HS.entries[0].id] : []); HS.anchor = HS.entries[0]?.id || null; draw(); };
   const detail = () => { detBox.textContent = ''; if (HS.sel.size > 1) detBox.append(h('div', { class: 'empty', style: { flexDirection: 'column', gap: '10px' } }, h('div', { class: 'title muted' }, LM('%ld executions selected', HS.sel.size)), h('button', { class: 'dst', onClick: () => askDelete(HS.sel) }, ic('trash', 14), LM('Delete…'))));
-    else if (HS.sel.size === 1) { const en = HS.entries.find(x => HS.sel.has(x.id)) || null; if (en && en.dataFile) detBox.append(h('div', { class: 'hhead' }, h('span', { class: 'hint', style: { flex: 1 } }, LM('Run data file') + ': ' + (en.dataFile.name || '') + ' · #' + (en.iteration || 1)), mkBtn(LM('View file…'), '', () => dataFileDlg(en)))); detBox.append(det); det.set(en); } else detBox.append(h('div', { class: 'empty' }, LM('Select an execution'))); };
+    else if (HS.sel.size === 1) { const en = HS.entries.find(x => HS.sel.has(x.id)) || null; detBox.append(det); det.set(en); } else detBox.append(h('div', { class: 'empty' }, LM('Select an execution'))); };
   const draw = () => { head.textContent = ''; list.textContent = '';
     head.append(h('b', {}, HS.total === 0 ? LM('History') : LM('%ld execution(s)', HS.total) + (HS.total > HS.entries.length ? LM(', latest %ld shown', HS.entries.length) : '')), h('span', { class: 'hint' }, LM('kept for %@ · Settings → History', keepText)), h('div', { style: { flex: 1 } }),
-      HS.sel.size ? mkBtn(LM('Delete…'), '', () => askDelete(HS.sel)) : null, h('button', { disabled: HS.total === 0, onClick: async () => { if (!await confirmDlg(LM('Clear the history of "%@"?', r.name))) return; await pw.historyClear(r.id); HS.entries = []; HS.total = 0; HS.sel = new Set(); draw(); } }, LM('Clear…')));
+      HS.sel.size ? mkBtn(LM('Delete…'), '', () => askDelete(HS.sel)) : null, h('button', { disabled: HS.total === 0, onClick: async () => { if (!await confirmDlg(LM('Clear the history of "%@"?', r.name))) return; await pw.historyDelete({ id: r.id, ids: HS.all || [] }); HS.all = []; HS.entries = []; HS.total = 0; HS.sel = new Set(); draw(); } }, LM('Clear…')));
     if (!HS.entries.length) { cols.style.display = 'none'; if (!root.querySelector('.empty')) root.append(h('div', { class: 'empty' }, LM('No executions recorded yet.\nRun the request and it will appear here.'))); return; }
     cols.style.display = ''; root.querySelector(':scope > .empty')?.remove();
     HS.entries.forEach((e, i) => { const sel = HS.sel.has(e.id);
@@ -254,7 +292,7 @@ function historyPane(r) {
       if (e.shiftKey) { const a = HS.entries.findIndex(x => x.id === HS.anchor); const [lo, hi] = a < n ? [a, n] : [n, a]; HS.sel = new Set(HS.entries.slice(lo, hi + 1).map(x => x.id)); } else { HS.sel = new Set([id]); HS.anchor = id; }
       draw(); detail(); list.focus(); } });
   root.append(head, cols); HS.sel = new Set(); HS.entries = []; HS.total = 0; draw(); detail();
-  pw.historyGet(r.id).then(es => { const all = Array.isArray(es) ? es : []; HS.total = all.length; HS.entries = all.slice(0, 200); if (HS.entries[0]) { HS.sel = new Set([HS.entries[0].id]); HS.anchor = HS.entries[0].id; } draw(); detail(); }); return root;
+  pw.historyGet(r.id).then(es => { const all = (Array.isArray(es) ? es : []).filter(x => x.source !== 'runner'); HS.all = all.map(x => x.id); HS.total = all.length; HS.entries = all.slice(0, 200); if (HS.entries[0]) { HS.sel = new Set([HS.entries[0].id]); HS.anchor = HS.entries[0].id; } draw(); detail(); }); return root;
 }
 
 // ---------- log ----------
