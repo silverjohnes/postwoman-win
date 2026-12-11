@@ -28,7 +28,7 @@
       "node_modules/**/*"
     ],
     "asar": true,
-    "buildVersion": "080527",
+    "buildVersion": "080528",
     "nsis": {
       "oneClick": false,
       "perMachine": false,
@@ -48,7 +48,17 @@
     "newman": "6.2.3"
   },
   "devDependencies": {
-    "electron": "39.8.10",
+    "electron": "42.11.18",
     "electron-builder": "26.18.0"
+  },
+  "overrides": {
+    "handlebars": "4.7.10",
+    "lodash": "4.18.1",
+    "node-forge": "1.4.4",
+    "qs": "6.17.2",
+    "flatted": "3.6.1",
+    "underscore": "1.13.8",
+    "jose": "4.15.9",
+    "uuid": "11.1.1"
   }
 }
