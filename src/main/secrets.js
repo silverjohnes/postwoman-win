@@ -7,6 +7,21 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const PREFIX = 'pwenc:1:';
+const KDF = { N: 1 << 15, r: 8, p: 1 };
+const kdf = (password, salt, o = KDF) => crypto.scryptSync(String(password), salt, 32, { N: o.N, r: o.r, p: o.p, maxmem: 128 * o.N * o.r * 2 });
+// password protection: scrypt -> AES-256-GCM. Returns { salt, iv, tag, ct } (base64) / opens it (throws on a wrong password)
+function sealWithPassword(buf, password) {
+  const salt = crypto.randomBytes(16), iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', kdf(password, salt), iv);
+  const ct = Buffer.concat([c.update(buf), c.final()]);
+  return { kdf: 'scrypt', ...KDF, salt: salt.toString('base64'), iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), ct: ct.toString('base64') };
+}
+function openWithPassword(o, password) {
+  try {
+    const d = crypto.createDecipheriv('aes-256-gcm', kdf(password, Buffer.from(o.salt, 'base64'), { N: o.N, r: o.r, p: o.p }), Buffer.from(o.iv, 'base64'), { authTagLength: 16 });
+    d.setAuthTag(Buffer.from(o.tag, 'base64')); return Buffer.concat([d.update(Buffer.from(o.ct, 'base64')), d.final()]);
+  } catch { const e = new Error('wrong password or damaged data'); e.code = 'BADPASS'; throw e; }
+}
+const PROT = 'LOCKP';   // header of a local key file protected with a password: LOCKP + JSON(sealWithPassword(key))
 
 class Secrets {
   // account: key wrapped by the OS user protector (DPAPI via safeStorage), file secret.key
@@ -22,6 +37,7 @@ class Secrets {
     // nosemgrep -- reviewed: the key file lives in the app data folder chosen in Settings
     try { raw = fs.readFileSync(f); } catch (e) { if (e.code !== 'ENOENT') throw this._fail('DECRYPT', 'cannot read the key: ' + e.message); }
     if (raw) {
+      if (m === 'local' && raw.slice(0, 5).toString() === PROT) throw this._fail('LOCKED', 'the local key is protected with a password');
       try { key = m === 'local' ? raw.slice(5) : this.account.unwrap(raw); } catch (e) { throw this._fail('DECRYPT', 'cannot read the key: ' + e.message); }
       if (!key || key.length !== 32) throw this._fail('DECRYPT', 'bad key file');
     } else {
@@ -29,10 +45,35 @@ class Secrets {
       if (m === 'account' && !this.builtinAvailable()) throw this._fail('NOBUILTIN', 'built-in (account) encryption is unavailable');
       key = crypto.randomBytes(32); fs.mkdirSync(this.dir, { recursive: true });
       // nosemgrep -- reviewed: the key file lives in the app data folder chosen in Settings
-      try { fs.writeFileSync(f, m === 'local' ? Buffer.concat([Buffer.from('LOCAL'), key]) : this.account.wrap(key), { mode: 0o600, flag: 'wx' }); } catch (e) { throw this._fail(m === 'account' ? 'NOBUILTIN' : 'IO', e.message); }
+      try { fs.writeFileSync(f, m === 'local' ? this._localFile(key) : this.account.wrap(key), { mode: 0o600, flag: 'wx' }); } catch (e) { throw this._fail(m === 'account' ? 'NOBUILTIN' : 'IO', e.message); }
       this.log('info', 'secrets', `created new data key (${m})`);
     }
     return (this.keys[m] = key);
+  }
+  _localFile(key, password = this._newPass) { return password ? Buffer.concat([Buffer.from(PROT), Buffer.from(JSON.stringify(sealWithPassword(key, password)))]) : Buffer.concat([Buffer.from('LOCAL'), key]); }
+  // password protection of the local key (the data key itself and the encrypted values do not change)
+  isProtected() { try { return fs.readFileSync(this._file('local')).slice(0, 5).toString() === PROT; } catch { return false; } }
+  isLocked() { return this.mode() === 'local' && this.isProtected() && !this.keys.local; }
+  unlock(password) {
+    const raw = fs.readFileSync(this._file('local'));
+    if (raw.slice(0, 5).toString() !== PROT) return true;
+    const key = openWithPassword(JSON.parse(raw.slice(5).toString()), password); if (key.length !== 32) throw this._fail('DECRYPT', 'bad key file'); this.keys.local = key; return true;
+  }
+  lock() { if (this.isProtected()) delete this.keys.local; }
+  // set (password) or remove (null) the password; the key must be unlocked
+  setPassword(password) {
+    const key = this._loadKey('local', false), f = this._file('local'), tmp = f + '.tmp';
+    // nosemgrep -- reviewed: the key file lives in the app data folder chosen in Settings
+    fs.writeFileSync(tmp, this._localFile(key, password || null), { mode: 0o600 });
+    // nosemgrep -- reviewed: the key file lives in the app data folder chosen in Settings
+    fs.renameSync(tmp, f);
+  }
+  // portable export of the secret variables: [{key, value}] encrypted with a password (works on any computer)
+  exportSecrets(list, password) { return JSON.stringify({ format: 'postwoman-secrets', v: 1, ...sealWithPassword(Buffer.from(JSON.stringify(list.map(x => ({ key: x.key, value: x.value }))), 'utf8'), password) }, null, 2); }
+  importSecrets(text, password) {
+    let o; try { o = JSON.parse(text); } catch { throw this._fail('FORMAT', 'not a Postwoman secrets file'); }
+    if (!o || o.format !== 'postwoman-secrets' || o.v !== 1) throw this._fail('FORMAT', 'not a Postwoman secrets file');
+    const arr = JSON.parse(openWithPassword(o, password).toString('utf8')); if (!Array.isArray(arr)) throw this._fail('FORMAT', 'bad content'); return arr.filter(x => x && typeof x.key === 'string');
   }
   isEncrypted(v) { return typeof v === 'string' && v.startsWith(PREFIX); }
   encrypt(plain, m) {
@@ -52,7 +93,11 @@ class Secrets {
     } catch (e) { throw this._fail('DECRYPT', 'cannot decrypt (the key belongs to another account or computer)'); }
   }
   // re-encrypt every secret value from one mode to the other; returns { list, converted, failed }
-  migrate(list, from, to, force) {
+  migrate(list, from, to, force, password) {
+    this._newPass = to === 'local' && password ? password : null;
+    try { return this._migrate(list, from, to, force); } finally { this._newPass = null; }
+  }
+  _migrate(list, from, to, force) {
     this._loadKey(to);                                   // throws NOBUILTIN early when the target is unavailable
     const out = [], res = { converted: 0, failed: 0 };
     for (const g of list) {
@@ -89,4 +134,4 @@ Write-Output "RESULT:$r"`;
     });
   });
 }
-module.exports = { Secrets, windowsHello, PREFIX };
+module.exports = { Secrets, windowsHello, PREFIX, sealWithPassword, openWithPassword };

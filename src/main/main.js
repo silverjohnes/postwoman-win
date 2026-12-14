@@ -13,7 +13,7 @@ const R = require('./runner');
 const U = require('./util');
 const I18N = require('../i18n');
 
-const VERSION = '0.8.5', BUILD = '080528';
+const VERSION = '0.8.5', BUILD = '080529';
 const DEFAULTS = { storagePath: '', backupEnabled: false, backupPath: '', timeoutSec: 10, historyAmount: 6, historyUnit: 'months', language: 'auto', autosave: true,
   secretMode: 'account', authSkip: false, invertScroll: false, theme: 'dark', logLevel: 'debug', runnerIntervalMs: 0, showHeadersRes: true, showHeadersReq: true, windowBounds: null };
 let settings = { ...DEFAULTS }, win = null, hotkeyWin = null, store, secrets, ctl = null, closing = false;
@@ -93,13 +93,16 @@ function registerIpc() {
   h('collection:save', c => { collection = c; persistCollection(); logger.debug('store', 'collection saved'); return true; });
   h('collection:sync', c => { collection = c; return true; }); // in-memory only (drafts / unsaved edits can be run)
   h('globals:save', g => { globals = g; persistGlobals(); logger.debug('store', `globals saved (${g.length})`); return true; });
+  // the encryption mode and the Hello flag belong to the main process (secret:switch / auth:reset); a stale copy from the window must not overwrite them
+  const ownSettings = s => { const { secretMode, authSkip, ...rest } = s || {}; return rest; };
   h('settings:save', s => {
+    s = ownSettings(s);
     const langChanged = s.language !== settings.language; const pathChanged = s.storagePath !== settings.storagePath;
     settings = { ...settings, ...s }; saveSettings(); logger.setLevel('debug'); pruneNow(); logger.info('settings', 'saved'); buildMenu();
     if (pathChanged) { logger.info('store', `storage path -> ${settings.storagePath}`); const c = store.loadCollection(); if (c) { collection = c; globals = store.loadGlobals().values || []; } else { persistCollection(); persistGlobals(); } }
     return { settings, reload: pathChanged, langChanged };
   });
-  h('settings:patch', p => { settings = { ...settings, ...p }; saveSettings(); if (p.logLevel) logger.setLevel(p.logLevel); return true; });
+  h('settings:patch', p => { p = ownSettings(p); settings = { ...settings, ...p }; saveSettings(); if (p.logLevel) logger.setLevel(p.logLevel); return true; });
   h('paths:check', () => store.checkPaths());
   h('dialog:folder', async () => { const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] }); return r.canceled ? null : r.filePaths[0]; });
   h('dialog:openData', async () => { const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'CSV / JSON', extensions: ['csv', 'json', 'txt'] }, { name: '*', extensions: ['*'] }] });
@@ -117,7 +120,7 @@ function registerIpc() {
   // nosemgrep -- reviewed: storage paths are chosen by the person in Settings (a desktop app that reads and writes the folder they pick)
   h('save:text', async ({ name, text }) => { const r = await dialog.showSaveDialog(win, { defaultPath: U.safeFileName(name || 'text.txt') }); if (r.canceled) return false; fs.writeFileSync(r.filePath, String(text)); logger.info('save', r.filePath); return true; });
   h('history:prune', () => { const n = pruneNow(); logger.info('history', 'pruned manually'); return typeof n === 'number' ? n : 0; });
-  h('secret:lock', () => { sessionAuthed = false; try { secrets.sessionAuthed = false; } catch {} logger.info('secrets', 'locked'); return true; });
+  h('secret:lock', () => { sessionAuthed = false; try { secrets.lock(); } catch {} logger.info('secrets', 'locked'); return true; });
   h('clipboard:write', t => { clipboard.writeText(String(t)); return true; });
   h('export:collection', async c => {
     const r = await dialog.showSaveDialog(win, { defaultPath: U.safeFileName((c.info.name || 'collection')) + '.postman_collection.json', filters: [{ name: 'Postman collection', extensions: ['json'] }] }); if (r.canceled) return false;
@@ -143,16 +146,35 @@ function registerIpc() {
   h('history:entry', ({ requestId, id }) => store.loadHistory(requestId).find(e => e.id === id) || null);
   h('history:datafile', id => store.loadRunData(id));
   // secrets
-  const secErr = e => ({ __error: e && e.code === 'NOBUILTIN' ? 'noBuiltin' : 'decrypt', detail: e && e.message });
+  const secErr = e => ({ __error: e && e.code === 'NOBUILTIN' ? 'noBuiltin' : e && e.code === 'LOCKED' ? 'locked' : e && e.code === 'BADPASS' ? 'badpass' : e && e.code === 'FORMAT' ? 'format' : 'decrypt', detail: e && e.message });
   h('secret:encrypt', async v => { if (!await requireSession('encrypt')) return { __error: 'auth' }; try { return secrets.encrypt(v); } catch (e) { logger.warn('secrets', 'encrypt failed: ' + e.code); return secErr(e); } });
   h('secret:reveal', async enc => { if (!await requireSession('reveal')) return { __error: 'auth' }; try { return secrets.decrypt(enc); } catch (e) { logger.warn('secrets', 'decrypt failed: ' + e.code); return secErr(e); } });
-  h('secret:status', () => ({ mode: settings.secretMode, builtinAvailable: secrets.builtinAvailable(), count: globals.filter(g => g.secret && g.value).length }));
+  h('secret:status', () => ({ mode: settings.secretMode, builtinAvailable: secrets.builtinAvailable(), protected: secrets.isProtected(), locked: secrets.isLocked(), count: globals.filter(g => g.secret && g.value).length }));
+  // password of the local key (the application asks for it once per session, only when a secret is needed)
+  h('secret:unlock', ({ password }) => { try { secrets.unlock(String(password || '')); logger.info('secrets', 'local key unlocked'); return { ok: true }; } catch (e) { logger.warn('secrets', 'unlock failed: ' + e.code); return secErr(e); } });
+  h('secret:password', async ({ password }) => { if (!await requireSession('password')) return { __error: 'auth' }; try { secrets.setPassword(password ? String(password) : null); logger.info('secrets', password ? 'local key password set' : 'local key password removed'); return { ok: true }; } catch (e) { logger.warn('secrets', 'password change failed: ' + e.code); return secErr(e); } });
+  // portable export / import of the secret variables, encrypted with a password of the person's choice
+  h('secret:export', async ({ password }) => {
+    if (!password) return { __error: 'badpass' }; if (!await requireSession('export')) return { __error: 'auth' };
+    let list; try { list = globals.filter(g => g.secret && g.value).map(g => ({ key: g.key, value: secrets.decrypt(g.value) })); } catch (e) { return secErr(e); }
+    if (!list.length) return { __error: 'nosecrets' };
+    const r = await dialog.showSaveDialog(win, { defaultPath: 'postwoman-secrets.pwsecrets', filters: [{ name: 'Postwoman secrets', extensions: ['pwsecrets'] }] }); if (r.canceled || !r.filePath) return { canceled: true };
+    // nosemgrep -- reviewed: the file name is chosen by the person in the system save dialog
+    fs.writeFileSync(r.filePath, secrets.exportSecrets(list, String(password)), { mode: 0o600 }); logger.info('secrets', `exported ${list.length} secret(s)`); return { ok: true, count: list.length, path: r.filePath };
+  });
+  h('secret:import', async ({ password }) => {
+    if (!await requireSession('import')) return { __error: 'auth' };
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Postwoman secrets', extensions: ['pwsecrets', 'json'] }] }); if (r.canceled || !r.filePaths[0]) return { canceled: true };
+    let list; try { list = secrets.importSecrets(fs.readFileSync(r.filePaths[0], 'utf8'), String(password || '')); } catch (e) { logger.warn('secrets', 'import failed: ' + e.code); return secErr(e); }
+    try { for (const x of list) { const ex = globals.find(g => U.lc(g.key) === U.lc(x.key)); const v = secrets.encrypt(x.value); if (ex) { ex.value = v; ex.secret = true; } else globals.push({ key: x.key, value: v, secret: true, enabled: true }); } } catch (e) { return secErr(e); }
+    persistGlobals(); logger.info('secrets', `imported ${list.length} secret(s)`); return { ok: true, count: list.length, globals };
+  });
   // switch the encryption mode ('account' <-> 'local'), re-encrypting every secret variable
-  h('secret:switch', async ({ to, force }) => {
+  h('secret:switch', async ({ to, force, password }) => {
     const from = settings.secretMode; if (to === from) return { ok: true, converted: 0, failed: 0 };
     if (!await requireSession('switch')) return { __error: 'auth' };
     try {
-      const r = secrets.migrate(globals, from, to, !!force);
+      const r = secrets.migrate(globals, from, to, !!force, password);
       if (r.failed && !force) return { needsForce: true, failed: r.failed, converted: r.converted };
       globals = r.list; settings.secretMode = to; saveSettings(); persistGlobals(); secrets.dropKey(from); 
       logger.info('secrets', `mode ${from} -> ${to}: converted=${r.converted} failed=${r.failed}`); return { ok: true, converted: r.converted, failed: r.failed, globals };
@@ -172,8 +194,8 @@ function registerIpc() {
     if (globals.some(g => g.secret) && !await requireSession('run')) return { __error: 'auth' };
     ctl = new R.RunController(); ctl.running = true; const myCtl = ctl;
     // the data file (rows) is kept once per run so that History can show it later; executions only point to it
+    let plain; try { plain = plainGlobals(); } catch (e) { logger.warn('secrets', 'run: cannot decrypt secrets: ' + (e && e.code)); myCtl.running = false; return { __error: e && e.code === 'LOCKED' ? 'locked' : 'decrypt' }; }
     const runId = U.uid(); let dataFile = null; if (rows && rows.length) { const id = `${Date.now()}_${U.uid()}`; dataFile = { id, name: String(fileName || ''), rows: rows.length }; store.saveRunData(id, { name: dataFile.name, time: Date.now(), rows }); }
-    let plain; try { plain = plainGlobals(); } catch (e) { logger.warn('secrets', 'run: cannot decrypt secrets'); return { __error: 'decrypt' }; }
     settings.runnerIntervalMs = intervalMs ?? settings.runnerIntervalMs; saveSettings();
     logger.info('run', `start source=${source} node=${nodeId || '(all)'} rows=${rows ? rows.length : 0} iterations=${iterations} interval=${intervalMs}ms timeout=${settings.timeoutSec}s`);
     R.runNode({ col: collection, nodeId, globals: plain, rows, iterations, intervalMs, timeoutMs: settings.timeoutSec * 1000, version: VERSION, ctl: myCtl,

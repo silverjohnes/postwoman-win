@@ -460,5 +460,5 @@ function restoreFocus(r) { const m = S.focusMemo.get(r.id); if (!m || !reqPane) 
 async function sendRequest(r) {
   if (!r) return; if (r._pw.authError) { r._pw.tab = 'headers'; paintReqTabs(r); renderRequestTabBody(); highlightAuthError(r); }
   await pw.syncCollection(clone(S.col)); S.running = true; S.results.set(r.id, { pending: true }); S.resultOpen = true; renderResult();
-  const res = await pw.runStart({ nodeId: r.id, rows: null, iterations: 1, intervalMs: 0, source: 'single' }); if (res && res.__error) { S.running = false; S.results.set(r.id, { error: errText(res.__error) }); renderResult(); }
+  const res = await runStartUnlocked({ nodeId: r.id, rows: null, iterations: 1, intervalMs: 0, source: 'single' }); if (res && res.__error) { S.running = false; S.results.set(r.id, { error: errText(res.__error) }); renderResult(); }
 }
