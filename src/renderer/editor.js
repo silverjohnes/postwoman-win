@@ -369,7 +369,7 @@ class Viewer {
   get plain() { return this.text || ''; }
   copyAll() { window.pw.clipboard(this.plain); toast(window.T ? T('msg.copied') : 'Copied'); }
   rowOf(off) { let lo = 0, hi = this.rowStart.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (this.rowStart[mid] <= off) lo = mid; else hi = mid - 1; } return lo; }
-  openFind() { this.bar.classList.remove('hidden'); this.fi.focus(); this.fi.select(); }
+  openFind() { this.bar.classList.remove('hidden'); if (this.query && !this.fi.value) this.fi.value = this.query; this.fi.focus(); this.fi.select(); }
   closeFind() { this.bar.classList.add('hidden'); this.query = ''; this.matches = []; this.draw(); this._markers(); this.sc.focus(); }
   compute() { this.matches = this.query ? findAll(this.text || '', queryVariants(this.query)) : []; this.updCnt(); this._markers(); }
   updCnt() { this.cnt.textContent = !this.query ? '' : this.matches.length ? (window.T ? T('search.count', this.cur + 1, this.matches.length) : `${this.cur + 1}/${this.matches.length}`) : (window.T ? T('search.none') : '0'); }

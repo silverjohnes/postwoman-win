@@ -214,5 +214,18 @@ const srv = http.createServer((q, r) => { let b = ''; q.on('data', d => b += d);
     assert.throws(() => sc.importSecrets(file, 'nope'), e => e.code === 'BADPASS'); assert.throws(() => sc.importSecrets('{"x":1}', 'a'), e => e.code === 'FORMAT');
     fs.rmSync(dir, { recursive: true });
   });
+  await t('Log translation: every language has a full pack, placeholders kept, dynamic text untouched', async () => {
+    const L = require('../src/lang-win.js');
+    assert.strictEqual(Object.keys(L.PACKS).length, 24);
+    for (const [lang, pack] of Object.entries(L.PACKS)) {
+      assert.strictEqual(pack.length, L.EN.length, lang);
+      pack.forEach((s, i) => assert.deepStrictEqual((s.match(/\{\d\}/g) || []).sort(), (L.EN[i].match(/\{\d\}/g) || []).sort(), lang + ' #' + i));
+      assert.strictEqual(L.TAGS[lang].split('|').length, 4 + L.SCOPES.length, lang);
+    }
+    assert.strictEqual(L.msg('ru', '[Get] done in 5ms error: boom'), '[Get] выполнено за 5мс, ошибка: boom');
+    assert.strictEqual(L.msg('de', 'iteration 2/5: X'), 'Iteration 2/5: X');
+    assert.strictEqual(L.msg('ru', 'something unknown'), 'something unknown'); assert.strictEqual(L.msg('en', 'paused'), 'paused');
+    assert.strictEqual(L.scope('ru', 'run'), 'запуск'); assert.strictEqual(L.level('ja', 'error'), 'エラー');
+  });
   srv.close(); console.log(`\n${passed} passed`);
 })();

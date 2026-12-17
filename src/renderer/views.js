@@ -41,8 +41,12 @@ const isJsonResp = rec => /json/i.test(((rec.response?.headers || []).find(x => 
 
 // ---------- result pane (used by Request tab, Runner details, History details) ----------
 const VIZ_FRESH_MS = 8000;
-function makeResult({ onClose } = {}) {
-  let rec = null, tab = 'response';
+// the tab last viewed in ANY History is opened for the next history item ('visualize' is never remembered: its script runs only on an explicit click)
+const TABMEM = { history: 'response' };
+const OF_WORD = { en: 'of', ru: 'из', uk: 'из', es: 'de', pt: 'de', fr: 'sur', de: 'von', it: 'di', nl: 'van', sv: 'av', pl: 'z', cs: 'z', ro: 'din', id: 'dari', th: 'จาก', ar: 'من', fa: 'از', he: 'מתוך' };
+const ofWord = () => OF_WORD[T.lang] || '/';
+function makeResult({ onClose, shareKey } = {}) {
+  let rec = null, tab = shareKey ? TABMEM[shareKey] : 'response', hq = '';
   const top = h('div', { class: 'rtitle' }); const info = h('div', { class: 'rcol', style: { flex: 'none', padding: '8px 10px 0' } }); const trow = h('div', { class: 'trow', style: { padding: '6px 10px' } }); const body = h('div', { class: 'rbody', style: { padding: '0 10px 10px' } });
   const el = h('div', { class: 'col', style: { flex: 1, minHeight: 0 } }, top, info, trow, body);
   let viewer = null;
@@ -53,12 +57,12 @@ function makeResult({ onClose } = {}) {
     if (rec.pending) { body.append(h('div', { class: 'row', style: { padding: '8px 0', gap: '10px' } }, ic('spinner', 16, 'spin'), h('span', { class: 'muted' }, LM('Sending request…')), h('div', { style: { flex: 1 } }), h('button', { class: 'dst', onClick: () => pw.runStop() }, LM('Stop')))); return; }
     const r = rec.response;
     info.append(linkifyInto(h('div', { class: 'rline' }), `${rec.method || ''} ${rec.url || ''}`));
-    const st = [r ? (r.status || '') : '', r ? `${r.time} ms` : '', stamp(rec.time)].filter(Boolean).join(' · ') + (rec.iteration > 0 ? LM(' · iteration %ld', rec.iteration) : '') + (r && r.size ? ' · ' + fmtSize(r.size) : '');
+    const st = [r ? (r.status || '') : '', r ? `${r.time} ms` : '', stamp(rec.time)].filter(Boolean).join(' · ') + (rec.iteration > 0 ? LM(' · iteration %ld', rec.iteration) + (rec._iterTotal > 0 ? ` ${ofWord()} ${rec._iterTotal}` : '') : '') + (r && r.size ? ' · ' + fmtSize(r.size) : '');
     info.append(h('div', { class: 'rstat' }, statusChip(r ? r.code : 0, '', { large: true }), h('span', { class: 'st' }, st)));
     if (rec.data && Object.keys(rec.data).length) info.append(h('div', { class: 'hint' }, LM('data: ') + Object.keys(rec.data).sort().map(k => `${k}=${rec.data[k]}`).join(', ')));
     if (rec.error) info.append(h('div', { class: 'hint', style: { color: 'var(--err)' } }, rec.error));
     const tl = [['request', LM('Request')], ['response', LM('Response')]]; if (rec.visualizer) tl.push(['visualize', LM('Visualize')]); tl.push(['console', T('res.console')]); if (!tl.some(x => x[0] === tab)) tab = 'response';
-    trow.append(tabStrip(tl, tab, k => { tab = k; draw(); }), h('div', { style: { flex: 1 } }));
+    trow.append(tabStrip(tl, tab, k => { tab = k; if (shareKey && k !== 'visualize') TABMEM[shareKey] = k; draw(); }), h('div', { style: { flex: 1 } }));
     if (tab === 'response' || tab === 'request') {
       const key = tab === 'response' ? 'showHeadersRes' : 'showHeadersReq'; const on = S.settings[key] !== false;
       trow.append(h('label', { class: 'row hint', style: { gap: '4px', color: 'var(--tx)' } }, h('input', { type: 'checkbox', checked: on, onChange: e => { S.settings[key] = e.target.checked; pw.patchSettings({ [key]: e.target.checked }); draw(); } }), LM('Headers')));
@@ -66,11 +70,12 @@ function makeResult({ onClose } = {}) {
       if (tab === 'request') trow.append(h('button', { class: 'codebtn', title: LM('Copy as curl'), onClick: () => copyCurlOf(rec) }, '</>'));
       else { trow.append(h('button', { onClick: () => { pw.clipboard(text); toast(T('msg.copied')); } }, ic('copy', 14), LM('Copy')));
         if (r && r.body) trow.append(iconBtn('import', LM('Save response body…'), () => { const ct = lc((r.headers.find(x => lc(x.key) === 'content-type') || {}).value || ''); pw.saveBody({ name: rec.name || 'response', body: r.body, ext: /json/.test(ct) || /^\s*[\[{]/.test(r.body) ? 'json' : /xml/.test(ct) ? 'xml' : /html/.test(ct) ? 'html' : 'txt' }); }, '', 17)); }
-      viewer = new Viewer({ lang: withH ? 'http' : (tab === 'response' && !isJsonResp(rec) ? 'text' : 'json') }); body.append(viewer.el);
+      viewer = new Viewer({ lang: withH ? 'http' : (tab === 'response' && !isJsonResp(rec) ? 'text' : 'json') }); body.append(viewer.el); viewer.query = hq; // search value of the whole-history search: found text is highlighted, the find bar stays closed
       const note = r && r.truncated ? `… ${T('res.size')}: ${fmtSize(r.size)}` : '';
       // format JSON body even when headers are shown (http mode formats only the body part)
       if (withH) { const sep = text.indexOf('\n\n'); const head = text.slice(0, sep), b = text.slice(sep + 2); const looksJ = /^\s*[\[{]/.test(b); let fb = b, nt = note; if (looksJ) { const f = beautify(b); fb = f.text; if (!f.valid) nt = T('err.invalidJson'); } viewer.setText(head + '\n\n' + fb, { format: false, notice: nt }); }
       else viewer.setText(text, { format: true, notice: note });
+      if (hq && viewer.matches.length) { viewer.cur = 0; viewer.reveal(); viewer.draw(); }
     } else if (tab === 'visualize') { body.append(vizFrame(rec.visualizer)); }
     else { const out = h('div', { class: 'list mono', style: { padding: '8px', whiteSpace: 'pre-wrap' } });
       for (const t of rec.tests || []) out.append(h('div', { style: { color: t.passed ? 'var(--ok)' : 'var(--err)' } }, (t.passed ? '✔ ' : '✘ ') + t.name + (t.error ? ' — ' + t.error : '')));
@@ -78,7 +83,7 @@ function makeResult({ onClose } = {}) {
   };
   // visualization policy: a result that arrived < 8 s ago opens on "Visualize" (the script runs, as before);
   // an old result (request reopened, runner row picked, history) opens on "Response" and its script runs only after the person clicks "Visualize"
-  el.set = r => { if (r !== rec) { const fresh = !!(r && r.visualizer && r._arrived && Date.now() - r._arrived < VIZ_FRESH_MS); if (fresh) tab = 'visualize'; else if (tab === 'visualize') tab = 'response'; } rec = r; draw(); }; el.setTab = t => { tab = t; }; el.redraw = draw; draw(); return el;
+  let force = null; el.setQuery = q => { hq = q || ''; }; el.forceTab = t => { force = t; }; el.set = r => { if (shareKey) tab = force || TABMEM[shareKey]; force = null; if (r !== rec) { const fresh = !!(r && r.visualizer && r._arrived && Date.now() - r._arrived < VIZ_FRESH_MS); if (fresh) tab = 'visualize'; else if (tab === 'visualize') tab = 'response'; } rec = r; draw(); }; el.setTab = t => { tab = t; }; el.redraw = draw; draw(); return el;
 }
 function vizFrame(v) {
   const f = h('iframe', { class: 'viz', sandbox: 'allow-scripts', src: 'viz.html' });
@@ -144,7 +149,7 @@ function runnerHistoryView() {
   const root = h('div', { class: 'col', style: { flex: 1, minHeight: 0, gap: '8px' } });
   const keepN = S.settings.historyAmount || 6, keepText = (S.settings.historyUnit === 'days' ? LM('%ld day(s)', keepN) : LM('%ld month(s)', keepN));
   const head = h('div', { class: 'hhead', style: { border: '1px solid var(--bd)', borderRadius: '8px' } });
-  const runList = h('div', { class: 'list', tabIndex: 0, style: { flex: '0 0 36%', outline: 'none' } }); const exList = h('div', { class: 'list', style: { flex: 1 } }); const det = makeResult(); const bar = h('div', { class: 'hhead' }); const detBox = h('div', { class: 'col', style: { flex: 1, minHeight: 0 } }, bar, det);
+  const runList = h('div', { class: 'list', tabIndex: 0, style: { flex: '0 0 36%', outline: 'none' } }); const exList = h('div', { class: 'list', style: { flex: 1 } }); const det = makeResult({ shareKey: 'history' }); const bar = h('div', { class: 'hhead' }); const detBox = h('div', { class: 'col', style: { flex: 1, minHeight: 0 } }, bar, det);
   const lower = h('div', { class: 'row', style: { flex: 1, minHeight: 0, alignItems: 'stretch', gap: '10px' } }, h('div', { class: 'col', style: { width: '42%', minWidth: '320px' } }, exList), h('div', { class: 'col', style: { flex: 1, border: '1px solid var(--bd)', borderRadius: '8px', minWidth: 0 } }, detBox));
   const empty = h('div', { class: 'empty' }, LM('No runs recorded yet.\nRuns started from the Runner will appear here.'));
   function drawRuns() {
@@ -178,7 +183,8 @@ function runnerView() {
   root.append(h('div', { class: 'row', style: { gap: '0' } }, h('div', { class: 'seg' }, [[false, LM('Results')], [true, LM('Run history')]].map(([on, l]) => h('button', { class: RH.on === on ? 'on' : '', onClick: () => { if (RH.on !== on) { RH.on = on; renderView(); } } }, l)))));
   if (RH.on) { root.append(runnerHistoryView()); return root; }
   const running = RS.state === 'running' || RS.state === 'paused'; const hasData = !!RS.rows; const interval = S.settings.runnerIntervalMs || 0;
-  root.append(h('div', { class: 'runtop', style: { justifyContent: 'space-between', flexWrap: 'nowrap' } }, h('b', {}, t ? LM('Target: %@', t.name) + (isFolder(t) ? LM(' (folder)') : '') : LM('Select a collection, folder or request in the sidebar')), h('span', { id: 'runstate', class: 'muted' }, `${T('runner.state.' + RS.state)} — ${RS.done}/${RS.total}`)));
+  root.append(h('div', { class: 'runtop', style: { justifyContent: 'space-between', flexWrap: 'nowrap' } }, h('b', {}, t ? LM('Target: %@', t.name) + (isFolder(t) ? LM(' (folder)') : '') : LM('Select a collection, folder or request in the sidebar')), (RS.stEl = h('span', { id: 'runstate', class: 'muted' }))));
+  paintRunState(RS.stEl);
   const ctl = [];
   if (!running) ctl.push(h('button', { class: 'pri', disabled: !t, onClick: startRunner }, LM('Run')));
   else ctl.push(RS.state === 'paused' ? mkBtn(LM('Resume'), '', () => pw.runResume()) : mkBtn(LM('Pause'), '', () => pw.runPause()), mkBtn(LM('Stop'), 'dst', () => pw.runStop()));
@@ -190,17 +196,32 @@ function runnerView() {
     RS.failedRows.length ? mkBtn(LM('Errors CSV'), '', () => pw.saveCsv({ rows: RS.failedRows }), { title: LM('Data rows of failed requests, without duplicates') }) : null, h('div', { style: { flex: 1 } }), ...ctl));
   const list = h('div', { class: 'list', style: { flex: 1 } }); RS.listEl = list; RS.followList = followScroll(list);
   RS.detail = makeResult(); const det = h('div', { class: 'col', style: { flex: 1, border: '1px solid var(--bd)', borderRadius: '8px', minWidth: 0 } }, RS.detail);
-  root.append(h('div', { class: 'row', style: { flex: 1, minHeight: 0, alignItems: 'stretch', gap: '10px' } }, h('div', { class: 'col', style: { width: '42%', minWidth: '320px' } }, list), det));
-  RS.records.forEach((rec, i) => list.append(runnerRow(rec, i))); RS.followList.reset(); if (RS.selIdx != null && RS.records[RS.selIdx]) RS.detail.set(RS.records[RS.selIdx]); return root;
+  root.append(h('div', { class: 'row', style: { flex: 1, minHeight: 0, alignItems: 'stretch', gap: '10px' } }, h('div', { class: 'col', style: { width: '42%', minWidth: '320px', position: 'relative' } }, list, RS.marks = scrollMarks(list)), det));
+  RS.records.forEach((rec, i) => list.append(runnerRow(rec, i))); RS.marks.mark(); RS.followList.reset(); if (RS.selIdx != null && RS.records[RS.selIdx]) RS.detail.set(RS.records[RS.selIdx]); return root;
+}
+// outcome of one runner result: 'bad' = error or HTTP >= 400, 'warn' = the response is fine but a test failed, 'ok' otherwise
+const recKind = rec => (rec.error || !rec.response || rec.response.code >= 400) ? 'bad' : (rec.tests || []).some(t => !t.passed) ? 'warn' : 'ok';
+// the state line of the Runner: green when nothing went wrong, otherwise coloured by the worst outcome, with a coloured counter per outcome; "Finished" is bold
+function paintRunState(el = document.getElementById('runstate')) {
+  if (!el) return; const n = { ok: 0, warn: 0, bad: 0 }; RS.records.forEach(r => n[recKind(r)]++);
+  const worst = n.bad ? 'bad' : n.warn ? 'warn' : n.ok ? 'ok' : ''; el.textContent = ''; el.className = RS.state === 'idle' || !worst ? 'muted' : 'rs-' + worst;
+  el.append(h('span', { class: RS.state === 'finished' ? 'rs-done' : '' }, `${T('runner.state.' + RS.state)} — ${RS.done}/${RS.total}`));
+  if (RS.records.length && RS.state !== 'idle') for (const [k, sym] of [['ok', '✓'], ['warn', '⚠'], ['bad', '✕']]) if (n[k]) el.append(h('span', { class: 'rs-n rs-' + k }, ` ${sym} ${n[k]}`));
+}
+// red (errors) / amber (failed tests) marks on the scroll bar of the results list, at the position of the row in the whole list
+function scrollMarks(list) {
+  const lay = h('div', { class: 'scrollmarks' }); let raf = 0;
+  const paint = () => { raf = 0; lay.textContent = ''; const H = list.scrollHeight, C = list.clientHeight; if (!H || H <= C) return; list.querySelectorAll('.li[data-kind]').forEach(r => { const k = r.dataset.kind; if (k === 'ok') return; lay.append(h('i', { class: 'sm-' + k, style: { top: Math.min(C - 3, r.offsetTop / H * C) + 'px' } })); }); };
+  const mark = () => { if (!raf) raf = requestAnimationFrame(paint); }; new ResizeObserver(mark).observe(list); lay.mark = mark; return lay;
 }
 function runnerRow(rec, i) {
-  const row = h('div', { class: 'li' + (RS.selIdx === i ? ' sel' : ''), onClick: () => { RS.selIdx = i; RS.listEl.querySelectorAll('.li').forEach((x, j) => x.classList.toggle('sel', j === i)); RS.detail.set(rec); } },
+  const row = h('div', { class: 'li' + (RS.selIdx === i ? ' sel' : ''), 'data-kind': recKind(rec), onClick: () => { RS.selIdx = i; RS.listEl.querySelectorAll('.li').forEach((x, j) => x.classList.toggle('sel', j === i)); RS.detail.set(rec); } },
     h('span', { class: 'muted' }, `#${rec.iteration}`), statusChip(rec.response?.code, '', { sel: RS.selIdx === i }), h('span', { class: 'u', title: rec.url }, `${rec.name} — ${rec.url || ''}`), h('span', { class: 'muted' }, rec.response ? rec.response.time + ' ms' : ''));
   return row;
 }
 async function startRunner() {
   const t = targetOfRunner(); if (!t) return toast(T('err.noRun')); await pw.syncCollection(clone(S.col));
-  RS.records = []; RS.selIdx = null; RS.failedRows = []; RS.done = 0; RS.state = 'running'; renderView();
+  RS.iterTotal = RS.rows ? RS.rows.length : RS.iterations; RS.records = []; RS.selIdx = null; RS.failedRows = []; RS.done = 0; RS.state = 'running'; renderView();
   const res = await runStartUnlocked({ nodeId: t.id, rows: RS.rows, fileName: RS.fileName, iterations: RS.iterations, intervalMs: S.settings.runnerIntervalMs || 0, source: 'runner' });
   if (res && res.__error) { RS.state = 'idle'; toast(errText(res.__error)); renderView(); }
 }
@@ -290,40 +311,66 @@ function dataFileDlg(e) { // the data file (CSV/JSON) a Runner run was started w
     body.append(h('div', { class: 'hint', style: { padding: '2px 0 6px' } }, LM('%ld row(s)', d.rows.length) + (d.rows.length > part.length ? ' · ' + LM('shown from %ld', start + 1) : '')), tb); if (hit) hit.scrollIntoView({ block: 'center' }); });
 }
 const HS = { sel: new Set(), anchor: null, entries: [], total: 0 };
+// ---- search across the WHOLE history of a request (Ctrl/Cmd+F in the list of executions) ----
+const histFields = e => { const rs = e.response || {}; return [ // [label, text, tab the text is shown on]
+  [LM('Request'), `${e.method || ''} ${e.url || ''}`, 'request'], [LM('Request'), e.name || '', 'request'], [LM('Headers'), hdrText(e.requestHeaders), 'request'], [LM('Request'), e.requestBody || '', 'request'],
+  [LM('Response'), `${rs.code || ''} ${rs.status || ''}`, 'response'], [LM('Headers'), hdrText(rs.headers), 'response'], [LM('Response'), rs.body || '', 'response'],
+  [LM('data: ').replace(/[:\s]+$/, ''), e.data ? Object.keys(e.data).map(k => `${k}=${e.data[k]}`).join(', ') : '', null], [T('res.console'), (e.tests || []).map(t => t.name + ' ' + (t.error || '')).join('\n') + '\n' + (e.logs || []).map(l => l.text).join('\n'), 'console'], [LM('Error'), e.error || '', null], [LM('Time'), stamp(e.time), null]]; };
+// first field of the execution that contains the value: { label, before, hit, after } or null
+function histMatch(e, variants) {
+  for (const [label, text, tab] of histFields(e)) { const low = text.toLowerCase(); for (const v of variants) { const i = low.indexOf(v); if (i < 0) continue; const from = Math.max(0, i - 12); return { label, tab, before: (from ? '…' : '') + text.slice(from, i).replace(/\s+/g, ' '), hit: text.slice(i, i + v.length), after: text.slice(i + v.length, i + v.length + 40).replace(/\s+/g, ' ') }; } }
+  return null;
+}
 function historyPane(r) {
   const root = h('div', { class: 'col', style: { flex: 1, minHeight: 0, border: '1px solid var(--bd)', borderRadius: '8px', overflow: 'hidden' } });
-  const head = h('div', { class: 'hhead' }); const list = h('div', { class: 'list', tabIndex: 0, style: { flex: 1, outline: 'none', border: 0, borderRadius: 0 } }); const det = makeResult(); const detBox = h('div', { class: 'col', style: { flex: 1, minHeight: 0 } });
+  const head = h('div', { class: 'hhead' }); const list = h('div', { class: 'list', tabIndex: 0, style: { flex: 1, outline: 'none', border: 0, borderRadius: 0 } }); const det = makeResult({ shareKey: 'history' }); const detBox = h('div', { class: 'col', style: { flex: 1, minHeight: 0 } });
   const cols = h('div', { class: 'cols' }, h('div', { class: 'lcol' }, list), h('div', { class: 'rcol col' }, detBox));
   const keepN = S.settings.historyAmount || 6, keepText = (S.settings.historyUnit === 'days' ? LM('%ld day(s)', keepN) : LM('%ld month(s)', keepN));
+  // whole-history search: HS.full = every stored execution, HS.q = the value, HS.hits = Map(id -> match) of the executions that contain it
+  const fbar = h('div', { class: 'hfind hidden' }); const fin = h('input', { type: 'text', placeholder: LM('Search the whole history…'), spellcheck: 'false' }); const fcnt = h('span', { class: 'cnt' });
+  fbar.append(fin, fcnt, h('button', { class: 'ib', title: LM('Close'), onClick: () => closeSearch() }, '✕'));
+  const applyFilter = () => { const q = fin.value.trim(); HS.q = q; HS.hits = new Map(); const all = HS.full || [];
+    if (!q) HS.matched = all; else { const vs = queryVariants(q); HS.matched = all.filter(e => { const m = histMatch(e, vs); if (m) HS.hits.set(e.id, m); return !!m; }); }
+    HS.total = HS.matched.length; HS.entries = HS.matched.slice(0, 200);
+    if (!HS.entries.some(x => HS.sel.has(x.id))) { HS.sel = new Set(HS.entries[0] ? [HS.entries[0].id] : []); HS.anchor = HS.entries[0]?.id || null; }
+    fcnt.textContent = q ? (HS.total ? LM('%ld of %ld', HS.total, all.length) : LM('Nothing found')) : ''; fcnt.classList.toggle('none', !!q && !HS.total); draw(); detail(); };
+  let ft = 0; fin.addEventListener('input', () => { clearTimeout(ft); ft = setTimeout(applyFilter, 120); });
+  fin.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); closeSearch(); } else if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); clearTimeout(ft); applyFilter(); list.focus(); } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF') { e.preventDefault(); fin.select(); } });
+  const openSearch = () => { fbar.classList.remove('hidden'); fin.focus(); fin.select(); };
+  const closeSearch = () => { fbar.classList.add('hidden'); if (fin.value) { fin.value = ''; applyFilter(); } list.focus(); };
   const askDelete = async ids => { if (!ids.size) return; if (!await confirmDlg(ids.size === 1 ? LM('Delete the selected execution?') : LM('Delete %ld selected executions?', ids.size))) return;
-    await pw.historyDelete({ id: r.id, ids: [...ids] }); HS.entries = HS.entries.filter(x => !ids.has(x.id)); HS.total = Math.max(0, HS.total - ids.size); HS.sel = new Set(HS.entries[0] ? [HS.entries[0].id] : []); HS.anchor = HS.entries[0]?.id || null; draw(); };
+    await pw.historyDelete({ id: r.id, ids: [...ids] }); HS.full = HS.full.filter(x => !ids.has(x.id)); HS.all = HS.full.map(x => x.id); HS.sel = new Set(); applyFilter(); };
   const detail = () => { detBox.textContent = ''; if (HS.sel.size > 1) detBox.append(h('div', { class: 'empty', style: { flexDirection: 'column', gap: '10px' } }, h('div', { class: 'title muted' }, LM('%ld executions selected', HS.sel.size)), h('button', { class: 'dst', onClick: () => askDelete(HS.sel) }, ic('trash', 14), LM('Delete…'))));
-    else if (HS.sel.size === 1) { const en = HS.entries.find(x => HS.sel.has(x.id)) || null; detBox.append(det); det.set(en); } else detBox.append(h('div', { class: 'empty' }, LM('Select an execution'))); };
+    else if (HS.sel.size === 1) { const en = HS.entries.find(x => HS.sel.has(x.id)) || null; det.setQuery(HS.q); const hm = en && HS.hits && HS.hits.get(en.id); if (hm && hm.tab) det.forceTab(hm.tab); detBox.append(det); det.set(en); } else detBox.append(h('div', { class: 'empty' }, LM('Select an execution'))); };
   const draw = () => { head.textContent = ''; list.textContent = '';
-    head.append(h('b', {}, HS.total === 0 ? LM('History') : LM('%ld execution(s)', HS.total) + (HS.total > HS.entries.length ? LM(', latest %ld shown', HS.entries.length) : '')), h('span', { class: 'hint' }, LM('kept for %@ · Settings → History', keepText)), h('div', { style: { flex: 1 } }),
-      HS.sel.size ? mkBtn(LM('Delete…'), '', () => askDelete(HS.sel)) : null, h('button', { disabled: HS.total === 0, onClick: async () => { if (!await confirmDlg(LM('Clear the history of "%@"?', r.name))) return; await pw.historyDelete({ id: r.id, ids: HS.all || [] }); HS.all = []; HS.entries = []; HS.total = 0; HS.sel = new Set(); draw(); } }, LM('Clear…')));
-    if (!HS.entries.length) { cols.style.display = 'none'; if (!root.querySelector('.empty')) root.append(h('div', { class: 'empty' }, LM('No executions recorded yet.\nRun the request and it will appear here.'))); return; }
-    cols.style.display = ''; root.querySelector(':scope > .empty')?.remove();
-    HS.entries.forEach((e, i) => { const sel = HS.sel.has(e.id);
+    head.append(h('b', {}, HS.total === 0 && !HS.q ? LM('History') : LM('%ld execution(s)', HS.total) + (HS.total > HS.entries.length ? LM(', latest %ld shown', HS.entries.length) : '')), h('span', { class: 'hint' }, LM('kept for %@ · Settings → History', keepText)), h('div', { style: { flex: 1 } }),
+      HS.sel.size ? mkBtn(LM('Delete…'), '', () => askDelete(HS.sel)) : null, h('button', { disabled: !(HS.full || []).length, onClick: async () => { if (!await confirmDlg(LM('Clear the history of "%@"?', r.name))) return; await pw.historyDelete({ id: r.id, ids: HS.all || [] }); HS.all = []; HS.full = []; HS.matched = []; HS.entries = []; HS.total = 0; HS.sel = new Set(); draw(); } }, LM('Clear…')));
+    if (!(HS.full || []).length) { cols.style.display = 'none'; fbar.style.display = 'none'; if (!root.querySelector('.empty')) root.append(h('div', { class: 'empty' }, LM('No executions recorded yet.\nRun the request and it will appear here.'))); return; }
+    cols.style.display = ''; fbar.style.display = ''; root.querySelector(':scope > .empty')?.remove();
+    if (!HS.entries.length) list.append(h('div', { class: 'empty', style: { padding: '24px 10px' } }, LM('Nothing found')));
+    HS.entries.forEach((e, i) => { const sel = HS.sel.has(e.id); const m = HS.hits && HS.hits.get(e.id);
       list.append(h('div', { class: 'li col2' + (sel ? ' sel' : ''), 'data-id': e.id, onMouseDown: ev => { if (ev.button === 2 && HS.sel.has(e.id)) return;
           if (ev.shiftKey && HS.anchor) { const a = HS.entries.findIndex(x => x.id === HS.anchor), b = i; const [lo, hi] = a < b ? [a, b] : [b, a]; if (!(ev.ctrlKey || ev.metaKey)) HS.sel.clear(); HS.entries.slice(lo, hi + 1).forEach(x => HS.sel.add(x.id)); }
           else if (ev.ctrlKey || ev.metaKey) { HS.sel.has(e.id) ? HS.sel.delete(e.id) : HS.sel.add(e.id); HS.anchor = e.id; } else { HS.sel = new Set([e.id]); HS.anchor = e.id; }
           draw(); detail(); list.focus(); },
         onContextMenu: ev => { ev.preventDefault(); const ids = HS.sel.has(e.id) ? HS.sel : new Set([e.id]); const m = h('div', { class: 'ctx', id: 'ctx' }, h('div', { class: 'dst', onClick: () => { closeCtx(); askDelete(ids); } }, h('span', {}, ids.size > 1 ? LM('Delete %ld executions…', ids.size) : LM('Delete…'))), h('hr'), h('div', { onClick: () => { closeCtx(); HS.sel = new Set(HS.entries.map(x => x.id)); draw(); detail(); } }, h('span', {}, LM('Select all')))); m.style.left = ev.clientX + 'px'; m.style.top = ev.clientY + 'px'; document.body.append(m); armCtx(); } },
-        h('div', { class: 'r1' }, statusChip(e.response?.code, '', { sel }), h('span', { class: 'muted hint' }, e.response ? e.response.time + ' ms' : ''), h('span', { class: 'grow' }), e.data && Object.keys(e.data).length ? ic('table', 13) : null, e.error ? ic('warn', 13) : null), h('span', { class: 'ts' }, stamp(e.time)))); }); };
+        h('div', { class: 'r1' }, statusChip(e.response?.code, '', { sel }), h('span', { class: 'muted hint' }, e.response ? e.response.time + ' ms' : ''), h('span', { class: 'grow' }), e.data && Object.keys(e.data).length ? ic('table', 13) : null, e.error ? ic('warn', 13) : null), h('span', { class: 'ts' }, stamp(e.time)),
+        m ? h('div', { class: 'snip' }, h('span', { class: 'snl' }, m.label + ': '), m.before, h('mark', {}, m.hit), m.after) : null)); }); };
   list.addEventListener('keydown', e => { const mod = e.ctrlKey || e.metaKey;
-    if (e.key === 'Delete' || (mod && e.key === 'Backspace')) { e.preventDefault(); askDelete(HS.sel); }
+    if (mod && e.code === 'KeyF') { e.preventDefault(); openSearch(); }
+    else if (e.key === 'Escape' && HS.q) { e.preventDefault(); closeSearch(); }
+    else if (e.key === 'Delete' || (mod && e.key === 'Backspace')) { e.preventDefault(); askDelete(HS.sel); }
     else if (mod && e.code === 'KeyA') { e.preventDefault(); HS.sel = new Set(HS.entries.map(x => x.id)); draw(); detail(); }
-    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const cur = Math.max(0, HS.entries.findIndex(x => x.id === HS.anchor)); const n = Math.min(HS.entries.length - 1, Math.max(0, cur + (e.key === 'ArrowDown' ? 1 : -1))); const id = HS.entries[n].id;
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!HS.entries.length) return; const cur = Math.max(0, HS.entries.findIndex(x => x.id === HS.anchor)); const n = Math.min(HS.entries.length - 1, Math.max(0, cur + (e.key === 'ArrowDown' ? 1 : -1))); const id = HS.entries[n].id;
       if (e.shiftKey) { const a = HS.entries.findIndex(x => x.id === HS.anchor); const [lo, hi] = a < n ? [a, n] : [n, a]; HS.sel = new Set(HS.entries.slice(lo, hi + 1).map(x => x.id)); } else { HS.sel = new Set([id]); HS.anchor = id; }
       draw(); detail(); list.focus(); } });
-  root.append(head, cols); HS.sel = new Set(); HS.entries = []; HS.total = 0; draw(); detail();
-  pw.historyGet(r.id).then(es => { const all = (Array.isArray(es) ? es : []).filter(x => x.source !== 'runner'); HS.all = all.map(x => x.id); HS.total = all.length; HS.entries = all.slice(0, 200); if (HS.entries[0]) { HS.sel = new Set([HS.entries[0].id]); HS.anchor = HS.entries[0].id; } draw(); detail(); }); return root;
+  root.append(head, fbar, cols); HS.sel = new Set(); HS.entries = []; HS.full = []; HS.matched = []; HS.hits = new Map(); HS.q = ''; HS.total = 0; draw(); detail();
+  pw.historyGet(r.id).then(es => { const all = (Array.isArray(es) ? es : []).filter(x => x.source !== 'runner'); HS.all = all.map(x => x.id); HS.full = all; HS.matched = all; HS.total = all.length; HS.entries = all.slice(0, 200); if (HS.entries[0]) { HS.sel = new Set([HS.entries[0].id]); HS.anchor = HS.entries[0].id; } draw(); detail(); }); return root;
 }
 
 // ---------- log ----------
 const LOGORDER = ['debug', 'info', 'warn', 'error']; const LOG = { entries: [], el: null, follow: null, level: 'debug', filter: '', cnt: null };
-const fmtLog = e => `${new Date(e.t).toLocaleTimeString()}.${String(e.t % 1000).padStart(3, '0')} [${e.level.toUpperCase()}] ${e.scope}: ${e.msg}`;
+const fmtLog = e => { const L = window.LOG_I18N, lg = T.lang; return `${new Date(e.t).toLocaleTimeString()}.${String(e.t % 1000).padStart(3, '0')} [${L ? L.level(lg, e.level) : e.level.toUpperCase()}] ${L ? L.scope(lg, e.scope) : e.scope}: ${L ? L.msg(lg, e.msg) : e.msg}`; };
 const logVisible = e => LOGORDER.indexOf(e.level) >= LOGORDER.indexOf(LOG.level) && (!LOG.filter || fmtLog(e).toLowerCase().includes(LOG.filter));
 const logCount = () => { if (LOG.cnt && LOG.el) LOG.cnt.textContent = `${LOG.el.childElementCount} / ${LOG.entries.length}`; };
 function addLogLine(e) { if (!LOG.el || !logVisible(e)) { logCount(); return; } LOG.el.append(linkifyInto(h('div', { class: 'lv-' + e.level }), fmtLog(e))); while (LOG.el.childElementCount > 6000) LOG.el.firstChild.remove(); LOG.follow.after(); logCount(); }
@@ -522,11 +569,11 @@ function wireEvents() {
   pw.onLog(e => { LOG.entries.push(e); if (LOG.entries.length > 8000) LOG.entries.splice(0, 1000); addLogLine(e); });
   pw.onPaths(f => { S.failedPaths = f; renderTabs(); });
   pw.onGlobals(g => { S.globals = g; if (S.tab === 'globals') renderView(); });
-  pw.onRunState(s => { if (s.source === 'runner' || RS.state !== 'idle' && s.source !== 'single') { RS.state = s.state; RS.total = s.total ?? RS.total; RS.done = s.done ?? RS.done; const st = document.getElementById('runstate'); if (st) { st.textContent = `${T('runner.state.' + RS.state)} — ${RS.done}/${RS.total}`; const pb = document.getElementById('progbar'); if (pb) pb.style.width = (RS.total ? RS.done / RS.total * 100 : 0) + '%'; } if (S.tab === 'runner' && ['paused', 'running', 'stopped', 'finished'].includes(s.state) && !s.done !== undefined) { /* buttons refresh below */ } } });
+  pw.onRunState(s => { if (s.source === 'runner' || RS.state !== 'idle' && s.source !== 'single') { RS.state = s.state; RS.total = s.total ?? RS.total; RS.done = s.done ?? RS.done; const st = document.getElementById('runstate'); if (st) { paintRunState(); const pb = document.getElementById('progbar'); if (pb) pb.style.width = (RS.total ? RS.done / RS.total * 100 : 0) + '%'; } if (S.tab === 'runner' && ['paused', 'running', 'stopped', 'finished'].includes(s.state) && !s.done !== undefined) { /* buttons refresh below */ } } });
   pw.onRunRecord(rec => {
     rec._arrived = Date.now();
     if (rec.source === 'single') { S.results.set(rec.requestId, rec); const a = activeReq(); if (a && a.id === rec.requestId) { S.resultOpen = true; if (!resultEl || !resultEl.isConnected) renderView(false); else renderResult(); if (rec.visualizer && resultEl) resultEl.setTab('visualize'), renderResult(); } return; }
-    RS.records.push(rec); if (RS.listEl && RS.listEl.isConnected) { RS.listEl.append(runnerRow(rec, RS.records.length - 1)); RS.followList.after(); }
+    rec._iterTotal = RS.iterTotal; RS.records.push(rec); paintRunState(); if (RS.listEl && RS.listEl.isConnected) { RS.listEl.append(runnerRow(rec, RS.records.length - 1)); RS.followList.after(); if (RS.marks) RS.marks.mark(); }
   });
   pw.onRunFinished(r => {
     if (r.source === 'single') { S.running = false; return; }
