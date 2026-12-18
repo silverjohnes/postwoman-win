@@ -227,5 +227,12 @@ const srv = http.createServer((q, r) => { let b = ''; q.on('data', d => b += d);
     assert.strictEqual(L.msg('ru', 'something unknown'), 'something unknown'); assert.strictEqual(L.msg('en', 'paused'), 'paused');
     assert.strictEqual(L.scope('ru', 'run'), 'запуск'); assert.strictEqual(L.level('ja', 'error'), 'エラー');
   });
+  await t('History is stored compact and reads back identically; many entries stay fast', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pwhist-')); const st = new Store(() => ({ storagePath: dir }));
+    const list = Array.from({ length: 2000 }, (_, i) => ({ id: 'e' + i, time: i, response: { body: 'x'.repeat(500) } }));
+    const t0 = Date.now(); st.saveHistory('r1', list); const back = st.loadHistory('r1'); const ms = Date.now() - t0;
+    assert.deepStrictEqual(back, list); assert.ok(!fs.readFileSync(path.join(dir, 'history', 'r1.json'), 'utf8').includes('\n  ')); assert.ok(ms < 3000, 'took ' + ms);
+    fs.rmSync(dir, { recursive: true });
+  });
   srv.close(); console.log(`\n${passed} passed`);
 })();

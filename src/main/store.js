@@ -35,7 +35,7 @@ class Store {
     }
     return fallback;
   }
-  writeJSON(rel, obj) { this.writeText(rel, JSON.stringify(obj, null, 2)); }
+  writeJSON(rel, obj, compact = false) { this.writeText(rel, compact ? JSON.stringify(obj) : JSON.stringify(obj, null, 2)); } // history is compact: it is rewritten after every execution and bodies are large
   // writes (or, with append=true, appends to) a text file in every storage root
   writeText(rel, text, append = false) {
     for (const r of this.roots()) {
@@ -80,10 +80,10 @@ class Store {
   loadGlobals() { return this.readJSON('globals.json', { values: [] }); }
   saveGlobals(g) { this.writeJSON('globals.json', g); }
   loadHistory(id) { return this.readJSON(`history/${id}.json`, []); }
-  saveHistory(id, h) { this.writeJSON(`history/${id}.json`, h); }
+  saveHistory(id, h) { this.writeJSON(`history/${id}.json`, h, true); }
   clearHistory(id) { this.deleteFile(`history/${id}.json`); }
   // Data file (CSV/JSON) a Runner run was started with: history/_data/<time>_<id>.json, one per run, shared by all its executions
-  saveRunData(id, obj) { this.writeJSON(`history/_data/${id}.json`, obj); }
+  saveRunData(id, obj) { this.writeJSON(`history/_data/${id}.json`, obj, true); }
   loadRunData(id) { return /^[\w-]+$/.test(String(id)) ? this.readJSON(`history/_data/${id}.json`, null) : null; }
   pruneRunData(maxAgeMs) { // the file name starts with the run time in ms
     const cut = Date.now() - maxAgeMs; let n = 0;

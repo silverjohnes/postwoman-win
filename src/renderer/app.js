@@ -97,7 +97,7 @@ function snapshotForSave() {
 }
 S.saved = new Map(); // last persisted snapshot of each request (used when autosave is off)
 function rememberSaved(r) { S.baseline.set(r.id, stripForCmp(r)); S.saved.set(r.id, clone(r)); }
-async function persistNow() { await pw.saveCollection(snapshotForSave()); if (S.settings.autosave) allRequests({ item: S.col.item }).forEach(r => { if (!isDraft(r)) rememberSaved(r); }); renderTree(); }
+async function persistNow() { await pw.saveCollection(snapshotForSave()); if (S.settings.autosave) allRequests({ item: S.col.item }).forEach(r => { if (!isDraft(r) && !(S.saved.has(r.id) && S.baseline.get(r.id) === stripForCmp(r))) rememberSaved(r); }); renderTree(); }
 const schedulePersist = debounce(persistNow, 500);
 function refreshReqTabs() { try { const a = activeReq(); if (a && reqPane && reqPane.tabs) paintReqTabs(a); } catch {} }
 function markChanged(id) { refreshReqTabs(); if (S.settings.autosave) { const r = id && node(id); if (r && !isFolder(r) && !isDraft(r)) schedulePersist(); } renderTreeLight(); }

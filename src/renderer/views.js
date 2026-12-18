@@ -203,7 +203,7 @@ function runnerView() {
 const recKind = rec => (rec.error || !rec.response || rec.response.code >= 400) ? 'bad' : (rec.tests || []).some(t => !t.passed) ? 'warn' : 'ok';
 // the state line of the Runner: green when nothing went wrong, otherwise coloured by the worst outcome, with a coloured counter per outcome; "Finished" is bold
 function paintRunState(el = document.getElementById('runstate')) {
-  if (!el) return; const n = { ok: 0, warn: 0, bad: 0 }; RS.records.forEach(r => n[recKind(r)]++);
+  if (!el) return; if (RS._cntArr !== RS.records || RS._cntN > RS.records.length) { RS._cntArr = RS.records; RS._cntN = 0; RS._cnt = { ok: 0, warn: 0, bad: 0 }; } for (; RS._cntN < RS.records.length; RS._cntN++) RS._cnt[recKind(RS.records[RS._cntN])]++; const n = RS._cnt; // counted incrementally: only the new results are looked at
   const worst = n.bad ? 'bad' : n.warn ? 'warn' : n.ok ? 'ok' : ''; el.textContent = ''; el.className = RS.state === 'idle' || !worst ? 'muted' : 'rs-' + worst;
   el.append(h('span', { class: RS.state === 'finished' ? 'rs-done' : '' }, `${T('runner.state.' + RS.state)} — ${RS.done}/${RS.total}`));
   if (RS.records.length && RS.state !== 'idle') for (const [k, sym] of [['ok', '✓'], ['warn', '⚠'], ['bad', '✕']]) if (n[k]) el.append(h('span', { class: 'rs-n rs-' + k }, ` ${sym} ${n[k]}`));
@@ -212,7 +212,7 @@ function paintRunState(el = document.getElementById('runstate')) {
 function scrollMarks(list) {
   const lay = h('div', { class: 'scrollmarks' }); let raf = 0;
   const paint = () => { raf = 0; lay.textContent = ''; const H = list.scrollHeight, C = list.clientHeight; if (!H || H <= C) return; list.querySelectorAll('.li[data-kind]').forEach(r => { const k = r.dataset.kind; if (k === 'ok') return; lay.append(h('i', { class: 'sm-' + k, style: { top: Math.min(C - 3, r.offsetTop / H * C) + 'px' } })); }); };
-  const mark = () => { if (!raf) raf = requestAnimationFrame(paint); }; new ResizeObserver(mark).observe(list); lay.mark = mark; return lay;
+  const mark = () => { if (!raf) raf = setTimeout(() => requestAnimationFrame(paint), 200); }; /* at most ~5 repaints a second while a run adds rows */ new ResizeObserver(mark).observe(list); lay.mark = mark; return lay;
 }
 function runnerRow(rec, i) {
   const row = h('div', { class: 'li' + (RS.selIdx === i ? ' sel' : ''), 'data-kind': recKind(rec), onClick: () => { RS.selIdx = i; RS.listEl.querySelectorAll('.li').forEach((x, j) => x.classList.toggle('sel', j === i)); RS.detail.set(rec); } },
@@ -317,8 +317,10 @@ const histFields = e => { const rs = e.response || {}; return [ // [label, text,
   [LM('Response'), `${rs.code || ''} ${rs.status || ''}`, 'response'], [LM('Headers'), hdrText(rs.headers), 'response'], [LM('Response'), rs.body || '', 'response'],
   [LM('data: ').replace(/[:\s]+$/, ''), e.data ? Object.keys(e.data).map(k => `${k}=${e.data[k]}`).join(', ') : '', null], [T('res.console'), (e.tests || []).map(t => t.name + ' ' + (t.error || '')).join('\n') + '\n' + (e.logs || []).map(l => l.text).join('\n'), 'console'], [LM('Error'), e.error || '', null], [LM('Time'), stamp(e.time), null]]; };
 // first field of the execution that contains the value: { label, before, hit, after } or null
+const HLOW = new WeakMap(); // execution -> its fields with lower-case copies, so that typing in the search does not lower-case every body again
 function histMatch(e, variants) {
-  for (const [label, text, tab] of histFields(e)) { const low = text.toLowerCase(); for (const v of variants) { const i = low.indexOf(v); if (i < 0) continue; const from = Math.max(0, i - 12); return { label, tab, before: (from ? '…' : '') + text.slice(from, i).replace(/\s+/g, ' '), hit: text.slice(i, i + v.length), after: text.slice(i + v.length, i + v.length + 40).replace(/\s+/g, ' ') }; } }
+  let fs = HLOW.get(e); if (!fs) { fs = histFields(e).map(([label, text, tab]) => [label, text, tab, text.toLowerCase()]); if (fs.reduce((a, f) => a + f[1].length, 0) < 3e6) HLOW.set(e, fs); }
+  for (const [label, text, tab, low] of fs) { for (const v of variants) { const i = low.indexOf(v); if (i < 0) continue; const from = Math.max(0, i - 12); return { label, tab, before: (from ? '…' : '') + text.slice(from, i).replace(/\s+/g, ' '), hit: text.slice(i, i + v.length), after: text.slice(i + v.length, i + v.length + 40).replace(/\s+/g, ' ') }; } }
   return null;
 }
 function historyPane(r) {
@@ -369,16 +371,17 @@ function historyPane(r) {
 }
 
 // ---------- log ----------
+const debounceLog = (f, ms) => { let t; return e => { const v = { target: e.target }; clearTimeout(t); t = setTimeout(() => f(v), ms); }; };
 const LOGORDER = ['debug', 'info', 'warn', 'error']; const LOG = { entries: [], el: null, follow: null, level: 'debug', filter: '', cnt: null };
 const fmtLog = e => { const L = window.LOG_I18N, lg = T.lang; return `${new Date(e.t).toLocaleTimeString()}.${String(e.t % 1000).padStart(3, '0')} [${L ? L.level(lg, e.level) : e.level.toUpperCase()}] ${L ? L.scope(lg, e.scope) : e.scope}: ${L ? L.msg(lg, e.msg) : e.msg}`; };
 const logVisible = e => LOGORDER.indexOf(e.level) >= LOGORDER.indexOf(LOG.level) && (!LOG.filter || fmtLog(e).toLowerCase().includes(LOG.filter));
 const logCount = () => { if (LOG.cnt && LOG.el) LOG.cnt.textContent = `${LOG.el.childElementCount} / ${LOG.entries.length}`; };
-function addLogLine(e) { if (!LOG.el || !logVisible(e)) { logCount(); return; } LOG.el.append(linkifyInto(h('div', { class: 'lv-' + e.level }), fmtLog(e))); while (LOG.el.childElementCount > 6000) LOG.el.firstChild.remove(); LOG.follow.after(); logCount(); }
+function addLogLine(e, batch) { if (!LOG.el || !logVisible(e)) { if (!batch) logCount(); return; } LOG.el.append(linkifyInto(h('div', { class: 'lv-' + e.level }), fmtLog(e))); while (LOG.el.childElementCount > 6000) LOG.el.firstChild.remove(); if (!batch) { LOG.follow.after(); logCount(); } }
 function logView() {
   const root = h('div', { class: 'pane', style: { padding: '14px', gap: '8px' } }); const pre = h('div', { id: 'logpre' }); LOG.el = pre; LOG.follow = followScroll(pre); LOG.level = S.settings.logMinLevel || 'debug';
   const refill = () => { pre.textContent = ''; LOG.entries.forEach(addLogLine); LOG.follow.reset(); logCount(); };
   const sel = h('select', { style: { width: '130px' }, onChange: e => { LOG.level = e.target.value; S.settings.logMinLevel = LOG.level; pw.patchSettings({ logMinLevel: LOG.level }); refill(); } }, [['debug', 'Debug+'], ['info', 'Info+'], ['warn', 'Warnings+'], ['error', 'Errors']].map(([v, l]) => h('option', { value: v, selected: LOG.level === v }, LM(l))));
-  const flt = h('input', { type: 'text', placeholder: LM('Filter'), value: LOG.filter, onInput: e => { LOG.filter = e.target.value.toLowerCase(); refill(); } }); LOG.cnt = h('span', { class: 'cnt2' });
+  const flt = h('input', { type: 'text', placeholder: LM('Filter'), value: LOG.filter, onInput: debounceLog(e => { LOG.filter = e.target.value.toLowerCase(); refill(); }, 150) }); LOG.cnt = h('span', { class: 'cnt2' });
   root.append(h('div', { class: 'logbar' }, sel, flt, h('div', { class: 'grow', style: { flex: 1 } }), LOG.cnt, mkBtn(LM('Copy'), '', () => { pw.clipboard(pre.innerText); toast(T('msg.copied')); }), mkBtn(LM('Save…'), '', () => pw.saveText({ name: 'postwoman.log', text: pre.innerText })), mkBtn(LM('Clear'), '', async () => { await pw.logClear(); LOG.entries = []; pre.textContent = ''; logCount(); })), pre);
   refill(); return root;
 }
@@ -566,7 +569,7 @@ async function boot(reload) {
 }
 function wireEvents() {
   if (wired) return; wired = true;
-  pw.onLog(e => { LOG.entries.push(e); if (LOG.entries.length > 8000) LOG.entries.splice(0, 1000); addLogLine(e); });
+  pw.onLog(list => { for (const e of (Array.isArray(list) ? list : [list])) { LOG.entries.push(e); if (LOG.entries.length > 8000) LOG.entries.splice(0, 1000); addLogLine(e, true); } if (LOG.follow) LOG.follow.after(); logCount(); });
   pw.onPaths(f => { S.failedPaths = f; renderTabs(); });
   pw.onGlobals(g => { S.globals = g; if (S.tab === 'globals') renderView(); });
   pw.onRunState(s => { if (s.source === 'runner' || RS.state !== 'idle' && s.source !== 'single') { RS.state = s.state; RS.total = s.total ?? RS.total; RS.done = s.done ?? RS.done; const st = document.getElementById('runstate'); if (st) { paintRunState(); const pb = document.getElementById('progbar'); if (pb) pb.style.width = (RS.total ? RS.done / RS.total * 100 : 0) + '%'; } if (S.tab === 'runner' && ['paused', 'running', 'stopped', 'finished'].includes(s.state) && !s.done !== undefined) { /* buttons refresh below */ } } });

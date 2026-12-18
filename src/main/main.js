@@ -13,7 +13,7 @@ const R = require('./runner');
 const U = require('./util');
 const I18N = require('../i18n');
 
-const VERSION = '0.8.5', BUILD = '080530';
+const VERSION = '0.8.5', BUILD = '080531';
 const DEFAULTS = { storagePath: '', backupEnabled: false, backupPath: '', timeoutSec: 10, historyAmount: 6, historyUnit: 'months', language: 'auto', autosave: true,
   secretMode: 'account', authSkip: false, invertScroll: false, theme: 'dark', logLevel: 'debug', runnerIntervalMs: 0, showHeadersRes: true, showHeadersReq: true, windowBounds: null };
 let settings = { ...DEFAULTS }, win = null, hotkeyWin = null, store, secrets, ctl = null, closing = false;
@@ -26,6 +26,9 @@ function loadSettings() {
 }
 const saveSettings = () => { try { fs.mkdirSync(path.dirname(settingsFile()), { recursive: true }); fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch (e) { logger.error('settings', e.message); } };
 const lang = () => I18N.resolve(settings.language, app.getLocale());
+const histCache = new Map(); let histTimer = null; // requestId -> executions not written yet
+function flushHistory() { clearTimeout(histTimer); histTimer = null; for (const [id, list] of histCache) { try { store.saveHistory(id, list); } catch (e) { logger.error('store', 'history write failed: ' + e.message); } } histCache.clear(); }
+function histAdd(id, entry) { let list = histCache.get(id); if (!list) { list = store.loadHistory(id); histCache.set(id, list); } list.unshift(entry); if (!histTimer) histTimer = setTimeout(flushHistory, 1000); }
 const send = (ch, ...a) => { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a); };
 
 // ---------- secrets / auth ----------
@@ -67,7 +70,7 @@ function loadAll() {
 }
 function pruneNow(ids) {
   if (!ids) { ids = []; PM.walk(collection.item, n => { if (!PM.isFolder(n)) ids.push(n.id); }); }
-  const ms = settings.historyUnit === 'days' ? 86400e3 : 30 * 86400e3;
+  flushHistory(); const ms = settings.historyUnit === 'days' ? 86400e3 : 30 * 86400e3;
   store.pruneRunData(Math.max(1, settings.historyAmount) * ms);
   return store.pruneHistory(ids, Math.max(1, settings.historyAmount) * ms);
 }
@@ -137,13 +140,13 @@ function registerIpc() {
     const cols = [...new Set(uniq.flatMap(Object.keys))]; const r = await dialog.showSaveDialog(win, { title: t('file.csvTitle'), defaultPath: `${t('file.csvErrors')} ${U.stamp()}.csv`, filters: [{ name: 'CSV', extensions: ['csv'] }] });
     if (r.canceled) return false; fs.writeFileSync(r.filePath, '﻿' + R.toCSV(uniq, cols)); logger.info('save', `${r.filePath} (${uniq.length} unique rows)`); return true;
   });
-  // history
-  h('history:get', id => store.loadHistory(id));
-  h('history:delete', ({ id, ids }) => { const s = new Set(ids); store.saveHistory(id, store.loadHistory(id).filter(e => !s.has(e.id))); return true; });
-  h('history:clear', id => { store.clearHistory(id); return true; });
+  // history (executions of a run are collected in memory and written once per second and at the end of the run, not re-read and re-written for every execution)
+  h('history:get', id => { flushHistory(); return store.loadHistory(id); });
+  h('history:delete', ({ id, ids }) => { flushHistory(); const s = new Set(ids); store.saveHistory(id, store.loadHistory(id).filter(e => !s.has(e.id))); return true; });
+  h('history:clear', id => { flushHistory(); store.clearHistory(id); return true; });
   // Runner history: light executions (no bodies) of the given requests that were started from the Runner; the full one is read by history:entry
-  h('history:runner', ids => { const out = []; for (const rid of Array.isArray(ids) ? ids : []) for (const e of store.loadHistory(rid)) if (e.source === 'runner') out.push({ id: e.id, requestId: rid, runId: e.runId || '', time: e.time, name: e.name, url: e.url, iteration: e.iteration, error: e.error, dataFile: e.dataFile, response: e.response ? { code: e.response.code, time: e.response.time } : undefined }); return out; });
-  h('history:entry', ({ requestId, id }) => store.loadHistory(requestId).find(e => e.id === id) || null);
+  h('history:runner', ids => { flushHistory(); const out = []; for (const rid of Array.isArray(ids) ? ids : []) for (const e of store.loadHistory(rid)) if (e.source === 'runner') out.push({ id: e.id, requestId: rid, runId: e.runId || '', time: e.time, name: e.name, url: e.url, iteration: e.iteration, error: e.error, dataFile: e.dataFile, response: e.response ? { code: e.response.code, time: e.response.time } : undefined }); return out; });
+  h('history:entry', ({ requestId, id }) => { flushHistory(); return store.loadHistory(requestId).find(e => e.id === id) || null; });
   h('history:datafile', id => store.loadRunData(id));
   // secrets
   const secErr = e => ({ __error: e && e.code === 'NOBUILTIN' ? 'noBuiltin' : e && e.code === 'LOCKED' ? 'locked' : e && e.code === 'BADPASS' ? 'badpass' : e && e.code === 'FORMAT' ? 'format' : 'decrypt', detail: e && e.message });
@@ -203,12 +206,12 @@ function registerIpc() {
       onRecord: rec => {
         const entry = { id: U.uid(), ...rec, visualizer: undefined, source, dataFile, runId }; // Visualize is never stored in history
         if (entry.response && entry.response.body.length > 4e6) { entry.response = { ...entry.response, body: entry.response.body.slice(0, 4e6), truncated: true }; }
-        { const hst = store.loadHistory(rec.requestId); hst.unshift(entry); store.saveHistory(rec.requestId, hst); }
+        histAdd(rec.requestId, entry);
         send('run:record', { ...rec, id: entry.id, source });
       },
       onState: s => send('run:state', { ...s, source }),
-    }).then(res => { myCtl.running = false; applyRunGlobals(plain); send('run:finished', { failedRows: res.failedRows, done: res.done, total: res.total, source }); logger.info('run', `finished ${res.done}/${res.total}`); })
-      .catch(err => { myCtl.running = false; logger.error('run', err.stack || err.message); send('run:finished', { error: err.message, source }); });
+    }).then(res => { myCtl.running = false; flushHistory(); applyRunGlobals(plain); send('run:finished', { failedRows: res.failedRows, done: res.done, total: res.total, source }); logger.info('run', `finished ${res.done}/${res.total}`); })
+      .catch(err => { myCtl.running = false; flushHistory(); logger.error('run', err.stack || err.message); send('run:finished', { error: err.message, source }); });
     return true;
   });
   h('run:pause', () => { ctl && ctl.pause(); logger.info('run', 'paused'); send('run:state', { state: 'paused' }); return true; });
@@ -236,7 +239,7 @@ function createWindow() {
       if (a) { e.preventDefault(); send('menu:action', a); }
     });
   }
-  logger.onEntry(e => send('log:entry', e));
+  { let buf = [], timer = null; logger.onEntry(e => { buf.push(e); if (!timer) timer = setTimeout(() => { timer = null; const b = buf; buf = []; send('log:entry', b); }, 60); }); } // batched: one IPC message per 60 ms instead of one per line
   store.onPathStatus = f => send('paths:status', f);
   win.on('close', e => { if (closing) return; e.preventDefault(); send('app:request-close'); });
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
@@ -274,4 +277,5 @@ app.whenReady().then(() => {
   loadAll(); registerIpc(); buildMenu(); createWindow(); applyTheme(settings.theme);
   store.checkPaths();
 });
+app.on('before-quit', () => { try { flushHistory(); } catch {} });
 app.on('window-all-closed', () => app.quit());
