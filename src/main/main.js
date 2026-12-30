@@ -13,9 +13,9 @@ const R = require('./runner');
 const U = require('./util');
 const I18N = require('../i18n');
 
-const VERSION = '0.8.5', BUILD = '080531';
+const VERSION = '0.8.5', BUILD = '080532';
 const DEFAULTS = { storagePath: '', backupEnabled: false, backupPath: '', timeoutSec: 10, historyAmount: 6, historyUnit: 'months', language: 'auto', autosave: true,
-  secretMode: 'account', authSkip: false, invertScroll: false, theme: 'dark', logLevel: 'debug', runnerIntervalMs: 0, showHeadersRes: true, showHeadersReq: true, windowBounds: null };
+  secretMode: 'account', authSkip: false, invertScroll: false, theme: 'dark', logLevel: 'debug', runnerIntervalMs: 0, showHeadersRes: true, showHeadersReq: true, windowBounds: null, fontScale: 100 };
 let settings = { ...DEFAULTS }, win = null, hotkeyWin = null, store, secrets, ctl = null, closing = false;
 let collection, globals = [];
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
@@ -55,9 +55,20 @@ async function requireSession(reason) {
 
 // ---------- themes: title bar overlay + native widgets ----------
 const THEME_UI = { dark: { bg: '#1e1e1e', tx: '#f2f2f7', dark: true }, light: { bg: '#f6f6f8', tx: '#1d1d1f', dark: false }, midnight: { bg: '#1b2233', tx: '#e6ebf5', dark: true }, sepia: { bg: '#f3ead6', tx: '#3b2f1e', dark: false } };
+const ZMIN = 50, ZMAX = 250;   // interface scale in percent (all fonts and sizes together)
+const zoomPct = () => Math.min(ZMAX, Math.max(ZMIN, Math.round(Number(settings.fontScale) || 100)));
+const overlayH = () => Math.round(36 * zoomPct() / 100);   // the native window buttons must keep the height of the (scaled) HTML title bar
+function applyZoom(p, save = true) {
+  p = Math.min(ZMAX, Math.max(ZMIN, Math.round(p / 5) * 5)); settings.fontScale = p;
+  for (const w of [win, hotkeyWin]) { if (w && !w.isDestroyed()) { try { w.webContents.setZoomFactor(p / 100); } catch {} } }
+  if (win && !win.isDestroyed() && process.platform !== 'darwin') { try { const t = THEME_UI[settings.theme] || THEME_UI.dark; win.setTitleBarOverlay({ color: t.bg, symbolColor: t.tx, height: overlayH() }); } catch {} }
+  if (save) { saveSettings(); send('zoom:changed', p); }
+  return p;
+}
+const zoomBy = d => applyZoom(zoomPct() + d);
 function applyTheme(id) {
   const t = THEME_UI[id] || THEME_UI.dark; try { nativeTheme.themeSource = t.dark ? 'dark' : 'light'; } catch {}
-  if (win && !win.isDestroyed()) { try { win.setBackgroundColor(t.bg); if (process.platform !== 'darwin') win.setTitleBarOverlay({ color: t.bg, symbolColor: t.tx, height: 36 }); } catch {} }
+  if (win && !win.isDestroyed()) { try { win.setBackgroundColor(t.bg); if (process.platform !== 'darwin') win.setTitleBarOverlay({ color: t.bg, symbolColor: t.tx, height: overlayH() }); } catch {} }
   return true;
 }
 
@@ -186,6 +197,7 @@ function registerIpc() {
   h('auth:status', () => ({ skip: !!settings.authSkip }));
   h('auth:reset', () => { settings.authSkip = false; sessionAuthed = false; saveSettings(); logger.info('auth', 'prompt re-enabled'); return { skip: false }; });
   h('win:theme', id => applyTheme(id));
+  h('win:zoom', ({ op, value }) => op === 'in' ? zoomBy(10) : op === 'out' ? zoomBy(-10) : op === 'reset' ? applyZoom(100) : applyZoom(Number(value) || 100));
   h('link:open', (url) => { if (typeof url === 'string' && /^https?:\/\/[^\s]+$/i.test(url) && url.length < 4000) shell.openExternal(url); }); // only http(s) links, from Ctrl+click on a URL
   h('win:role', (role) => { const wc = win && win.webContents; if (!wc) return; const act = new Map([['cut', () => wc.cut()], ['copy', () => wc.copy()], ['paste', () => wc.paste()], ['selectAll', () => wc.selectAll()], ['fullscreen', () => win.setFullScreen(!win.isFullScreen())], ['minimize', () => win.minimize()], ['maximize', () => (win.isMaximized() ? win.unmaximize() : win.maximize())], ['quit', () => win.close()], ['hotkeys', () => openHotkeys()]]).get(role); if (act) act(); }); // whitelist of window roles: only these names can be run from the renderer
   // logs
@@ -227,7 +239,8 @@ function registerIpc() {
 function createWindow() {
   win = new BrowserWindow({ width: 1360, height: 860, minWidth: 980, minHeight: 600, title: 'Postwoman', backgroundColor: (THEME_UI[settings.theme] || THEME_UI.dark).bg, ...(process.platform === 'darwin' ? {} : { titleBarStyle: 'hidden', titleBarOverlay: { color: (THEME_UI[settings.theme] || THEME_UI.dark).bg, symbolColor: (THEME_UI[settings.theme] || THEME_UI.dark).tx, height: 36 } }), icon: path.join(__dirname, '../appicon-256.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false, devTools: false } });
-  win.webContents.setVisualZoomLevelLimits(1, 1);   // no pinch / Ctrl+wheel zoom
+  win.webContents.setVisualZoomLevelLimits(1, 1);   // no native pinch zoom: the interface scale is the app's own setting (View menu, Settings, Ctrl+wheel)
+  win.webContents.on('did-finish-load', () => { applyZoom(zoomPct(), false); });
   win.loadFile(path.join(__dirname, '../renderer/index.html'));
   if (process.platform !== 'darwin') {   // no native menu: the HTML menu bar replaces it, so the shortcuts it showed are routed here
     const map = { KeyN: 'newRequest', KeyO: 'import', KeyS: 'save', KeyP: 'settings' }, mapShift = { KeyN: 'newFolder', KeyE: 'export' };
@@ -235,7 +248,9 @@ function createWindow() {
       if (i.type !== 'keyDown') return; const mod = i.control || i.meta; let a = null;
       if (i.key === 'F1') { e.preventDefault(); return openHotkeys(); } if (i.key === 'F11') { e.preventDefault(); return win.setFullScreen(!win.isFullScreen()); }
       if (mod && !i.alt) a = i.shift ? mapShift[i.code] : map[i.code];
-      if (mod && !i.alt && ['=', '+', '-', '_', '0'].includes(i.key)) { e.preventDefault(); return; }   // zoom shortcuts are disabled
+      if (mod && !i.alt && ['=', '+'].includes(i.key)) { e.preventDefault(); return zoomBy(10); }
+      if (mod && !i.alt && ['-', '_'].includes(i.key)) { e.preventDefault(); return zoomBy(-10); }
+      if (mod && !i.alt && i.key === '0') { e.preventDefault(); return applyZoom(100); }
       if (a) { e.preventDefault(); send('menu:action', a); }
     });
   }
@@ -248,7 +263,7 @@ function openHotkeys() {
   if (hotkeyWin && !hotkeyWin.isDestroyed()) { hotkeyWin.focus(); return; }
   hotkeyWin = new BrowserWindow({ width: 620, height: 640, parent: win, title: I18N.make(lang())('hot.title'), backgroundColor: '#1e1e1e', autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true } });
-  hotkeyWin.setMenu(null); hotkeyWin.loadFile(path.join(__dirname, '../renderer/index.html'), { query: { view: 'hotkeys' } });
+  hotkeyWin.setMenu(null); hotkeyWin.webContents.on('did-finish-load', () => { try { hotkeyWin.webContents.setZoomFactor(zoomPct() / 100); } catch {} }); hotkeyWin.loadFile(path.join(__dirname, '../renderer/index.html'), { query: { view: 'hotkeys' } });
 }
 function buildMenu() {
   if (process.platform !== 'darwin') { Menu.setApplicationMenu(null); return; }
@@ -261,7 +276,7 @@ function buildMenu() {
       it(t('btn.save'), 'Ctrl+S', 'save'), it('Save All', 'Ctrl+Shift+S', 'saveAll'), it(t('btn.settings'), 'Ctrl+P', 'settings'), { type: 'separator' }, { role: 'quit' }] },
     { label: 'Edit', submenu: [{ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' }, it(t('hot.find'), 'Ctrl+F', 'find'), it('Search Collections', 'Ctrl+Shift+F', 'searchFocus'), it('Next Match', 'Ctrl+G', 'next'), it('Previous Match', 'Ctrl+Shift+G', 'prev')] },
     { label: 'Run', submenu: [it('Run Selected', 'Ctrl+R', 'run'), it('Stop', 'Ctrl+.', 'stop'), it('Pause', 'Ctrl+Shift+P', 'pause'), { type: 'separator' }, it('Request', 'Ctrl+1', 'tab1'), it('Runner', 'Ctrl+2', 'tab2'), it('Globals', 'Ctrl+3', 'tab3'), it('Log', 'Ctrl+4', 'tab4')] },
-    { label: 'View', submenu: [{ role: 'togglefullscreen' }] },
+    { label: 'View', submenu: [{ label: 'Zoom In', accelerator: 'CmdOrCtrl+=', click: () => zoomBy(10) }, { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => zoomBy(-10) }, { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: () => applyZoom(100) }, { type: 'separator' }, { role: 'togglefullscreen' }] },
     { label: 'Window', submenu: [{ role: 'minimize' }, { label: 'Keyboard Shortcuts', accelerator: 'F1', click: openHotkeys }] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(tpl));

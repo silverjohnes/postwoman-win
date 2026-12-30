@@ -336,12 +336,12 @@
   };
   // extra UI strings not present in the macOS dictionaries: [search placeholder, "N of M" pattern]
   const UI = {
-    ru: ['Поиск по всей истории…', '%ld из %ld'], uk: ['Пошук по всій історії…', '%ld з %ld'], zh: ['搜索全部历史记录…', '第 %ld 条，共 %ld 条'], hi: ['पूरे इतिहास में खोजें…', '%ld / %ld'],
-    es: ['Buscar en todo el historial…', '%ld de %ld'], ar: ['البحث في السجل بالكامل…', '%ld من %ld'], fr: ['Rechercher dans tout l’historique…', '%ld sur %ld'], pt: ['Pesquisar em todo o histórico…', '%ld de %ld'],
-    de: ['Gesamten Verlauf durchsuchen…', '%ld von %ld'], ja: ['履歴全体を検索…', '%ld / %ld'], ko: ['전체 기록 검색…', '%ld / %ld'], tr: ['Tüm geçmişte ara…', '%ld / %ld'],
-    it: ['Cerca in tutta la cronologia…', '%ld di %ld'], vi: ['Tìm trong toàn bộ lịch sử…', '%ld / %ld'], pl: ['Szukaj w całej historii…', '%ld z %ld'], id: ['Cari di seluruh riwayat…', '%ld dari %ld'],
-    th: ['ค้นหาในประวัติทั้งหมด…', '%ld จาก %ld'], nl: ['Zoeken in de hele geschiedenis…', '%ld van %ld'], fa: ['جستجو در کل تاریخچه…', '%ld از %ld'], he: ['חיפוש בכל ההיסטוריה…', '%ld מתוך %ld'],
-    sv: ['Sök i hela historiken…', '%ld av %ld'], cs: ['Hledat v celé historii…', '%ld z %ld'], ro: ['Caută în tot istoricul…', '%ld din %ld'], bn: ['পুরো ইতিহাসে খুঁজুন…', '%ld / %ld'],
+    ru: ['Поиск по всей истории…', '%ld из %ld', 'Размер шрифта'], uk: ['Пошук по всій історії…', '%ld з %ld', 'Розмір шрифту'], zh: ['搜索全部历史记录…', '第 %ld 条，共 %ld 条', '字体大小'], hi: ['पूरे इतिहास में खोजें…', '%ld / %ld', 'फ़ॉन्ट आकार'],
+    es: ['Buscar en todo el historial…', '%ld de %ld', 'Tamaño de fuente'], ar: ['البحث في السجل بالكامل…', '%ld من %ld', 'حجم الخط'], fr: ['Rechercher dans tout l’historique…', '%ld sur %ld', 'Taille de la police'], pt: ['Pesquisar em todo o histórico…', '%ld de %ld', 'Tamanho da fonte'],
+    de: ['Gesamten Verlauf durchsuchen…', '%ld von %ld', 'Schriftgröße'], ja: ['履歴全体を検索…', '%ld / %ld', 'フォントサイズ'], ko: ['전체 기록 검색…', '%ld / %ld', '글꼴 크기'], tr: ['Tüm geçmişte ara…', '%ld / %ld', 'Yazı tipi boyutu'],
+    it: ['Cerca in tutta la cronologia…', '%ld di %ld', 'Dimensione carattere'], vi: ['Tìm trong toàn bộ lịch sử…', '%ld / %ld', 'Cỡ chữ'], pl: ['Szukaj w całej historii…', '%ld z %ld', 'Rozmiar czcionki'], id: ['Cari di seluruh riwayat…', '%ld dari %ld', 'Ukuran font'],
+    th: ['ค้นหาในประวัติทั้งหมด…', '%ld จาก %ld', 'ขนาดฟอนต์'], nl: ['Zoeken in de hele geschiedenis…', '%ld van %ld', 'Lettergrootte'], fa: ['جستجو در کل تاریخچه…', '%ld از %ld', 'اندازه قلم'], he: ['חיפוש בכל ההיסטוריה…', '%ld מתוך %ld', 'גודל גופן'],
+    sv: ['Sök i hela historiken…', '%ld av %ld', 'Teckenstorlek'], cs: ['Hledat v celé historii…', '%ld z %ld', 'Velikost písma'], ro: ['Caută în tot istoricul…', '%ld din %ld', 'Dimensiune font'], bn: ['পুরো ইতিহাসে খুঁজুন…', '%ld / %ld', 'ফন্টের আকার'],
   };
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // compile EN patterns into anchored regexes; longer patterns first so "…ms error: {3}" wins over "…ms"

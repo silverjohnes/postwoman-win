@@ -28,7 +28,7 @@
       "node_modules/**/*"
     ],
     "asar": true,
-    "buildVersion": "080531",
+    "buildVersion": "080532",
     "nsis": {
       "oneClick": false,
       "perMachine": false,
