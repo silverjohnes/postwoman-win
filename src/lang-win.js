@@ -343,13 +343,25 @@
     th: ['ค้นหาในประวัติทั้งหมด…', '%ld จาก %ld', 'ขนาดฟอนต์'], nl: ['Zoeken in de hele geschiedenis…', '%ld van %ld', 'Lettergrootte'], fa: ['جستجو در کل تاریخچه…', '%ld از %ld', 'اندازه قلم'], he: ['חיפוש בכל ההיסטוריה…', '%ld מתוך %ld', 'גודל גופן'],
     sv: ['Sök i hela historiken…', '%ld av %ld', 'Teckenstorlek'], cs: ['Hledat v celé historii…', '%ld z %ld', 'Velikost písma'], ro: ['Caută în tot istoricul…', '%ld din %ld', 'Dimensiune font'], bn: ['পুরো ইতিহাসে খুঁজুন…', '%ld / %ld', 'ফন্টের আকার'],
   };
-  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // compile EN patterns into anchored regexes; longer patterns first so "…ms error: {3}" wins over "…ms"
-  const RX = EN.map((p, i) => { const order = []; const src = esc(p).replace(/\\\{(\d)\\\}/g, (m, n) => { order.push(+n); return '([\\s\\S]*?)'; }).replace(/\{(\d)\}/g, (m, n) => { order.push(+n); return '([\\s\\S]*?)'; }); return { i, order, re: new RegExp('^' + src + '$') }; })
-    .sort((a, b) => EN[b.i].length - EN[a.i].length);
+  // The English patterns are split into literal pieces around {n} placeholders and matched with startsWith/indexOf/endsWith
+  // (no RegExp is built from strings, so there is nothing to attack with a crafted message); longer patterns go first
+  // so that "...ms error: {3}" wins over "...ms".
+  const PAT = EN.map((p, i) => { const parts = p.split(/\{(\d)\}/); return { i, lits: parts.filter((x, k) => k % 2 === 0), nums: parts.filter((x, k) => k % 2 === 1).map(Number) }; })
+    .sort((x, y) => EN[y.i].length - EN[x.i].length);
+  function grab(pt, m) {   // -> captured values in placeholder order, or null
+    const { lits, nums } = pt; if (!m.startsWith(lits[0])) return null;
+    if (!nums.length) return m === lits[0] ? [] : null;
+    const rec = (j, pos) => {
+      const L = lits[j + 1];
+      if (j === nums.length - 1) return m.length - L.length >= pos && m.endsWith(L) ? [m.slice(pos, m.length - L.length)] : null;
+      for (let idx = m.indexOf(L, pos); idx >= 0; idx = m.indexOf(L, idx + 1)) { const r = rec(j + 1, idx + L.length); if (r) return [m.slice(pos, idx), ...r]; }
+      return null;
+    };
+    return rec(0, lits[0].length);
+  }
   function msg(lang, m) {
     const pack = PACKS[lang]; if (!pack || typeof m !== 'string') return m;
-    for (const r of RX) { const x = r.re.exec(m); if (!x) continue; const vals = {}; r.order.forEach((n, k) => { vals[n] = x[k + 1]; }); return pack[r.i].replace(/\{(\d)\}/g, (s, n) => vals[n] != null ? vals[n] : s); }
+    for (const pt of PAT) { const x = grab(pt, m); if (!x) continue; const vals = {}; pt.nums.forEach((n, k) => { vals[n] = x[k]; }); return pack[pt.i].replace(/\{(\d)\}/g, (s, n) => vals[n] != null ? vals[n] : s); }
     return m;
   }
   const TAGLIST = {}; Object.keys(TAGS).forEach(l => { TAGLIST[l] = TAGS[l].split('|'); });
